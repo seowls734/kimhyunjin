@@ -1,0 +1,964 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>한밤의 도로 추격전</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07080d; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; font-family: "Malgun Gothic", system-ui, sans-serif; }
+  /* 창 비율과 상관없이 16:9를 유지하며 화면에 맞춤 */
+  canvas { display: block; width: min(100vw, calc(100vh * 16 / 9)); height: auto; aspect-ratio: 16 / 9; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="c" width="960" height="540"></canvas>
+<script>
+"use strict";
+const cv = document.getElementById("c");
+const ctx = cv.getContext("2d");
+const W = 960, H = 540, GROUND = 452;    // GROUND: 바퀴가 닿는 도로 높이
+// 실제 표시 크기 × 기기 픽셀 비율로 캔버스 해상도를 맞춤. 게임 좌표는 계속 960×540
+let SX = 1, SY = 1;
+function fitCanvas() {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (!r.width) return;
+  cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  SX = cv.width / W; SY = cv.height / H;
+}
+addEventListener("resize", fitCanvas);
+fitCanvas();
+let shakeX = 0, shakeY = 0;   // 이번 프레임의 화면 흔들림 오프셋
+
+// ---------------------------------------------------------------- 상태
+const GRAV = 2600, JUMP = 900, ROLL_TIME = 0.5, ROLL_COOLDOWN = 0.25;
+let state = "title";          // title | play | over
+// localStorage가 막힌 환경(파일 미리보기 등)에서도 동작하도록 감쌈
+const store = { get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} } };
+let t = 0, speed = 0, dist = 0, coins = 0, best = +(store.get("mansionRunBest") || 0);
+let obstacles = [], pickups = [], particles = [], popups = [];
+let spawnIn = 0, coinIn = 0, shake = 0, flash = 0;
+// 플레이어 자동차 (x는 차의 가운데, y는 바퀴 바닥)
+const P = { x: 250, y: GROUND, vy: 0, jumps: 0, roll: 0, rollCd: 0, hurt: 0, run: 0, onGround: true, dead: false };
+// 추격전: 경찰차가 뒤에서 쫓아옴. gap = 경찰차 가운데와 내 차 가운데 사이 거리(px)
+// 부딪히면 속도가 줄며 거리가 확 줄고, 잘 달리면 조금씩 벌어짐. CATCH 이하(범퍼가 닿음)면 잡힘
+// gap = 경찰차가 가려는 목표 거리, shown = 실제 거리. 경찰차는 CLOSE_SPEED(px/초)보다 빨리 따라붙지 못함 (느린 경찰차)
+const CHASE = { START: 260, MAX: 290, RECOVER: 14, HIT: 80, CATCH: 105, HURT_TIME: 1.2, CLOSE_SPEED: 55, OPEN_SPEED: 40 };
+// 경찰 사격: 조준(예고) → 발사. low = 차를 노림(점프로 피함), high = 차 위를 노림(점프하면 맞음, 땅에 있으면 안전)
+const SHOOT = { FIRST: 6, AIM: 0.75, BULLET_SPEED: 760, MIN_GAP: 2.2, MAX_GAP: 4.0 };
+const cop = { gap: CHASE.START, shown: CHASE.START, run: 0, hop: 0, sirenIn: 0, shootIn: SHOOT.FIRST, aim: 0, high: false };
+let bullets = [];
+let endReason = "";
+
+// ---------------------------------------------------------------- 상점: 길에서 주운 동전으로 업그레이드
+// bank = 모아 둔 동전(판이 끝나면 이번 판 동전이 더해짐). 업그레이드 단계는 저장됨
+let bank = +(store.get("roadBank") || 0);
+const UPGRADES = [
+  { id: "engine", name: "엔진 튜닝",   icon: "⚡", desc: "속도 높이기: 경찰차를 더 빨리 떼어 냄", max: 5, cost: lv => 30 + lv * 30 },
+  { id: "nitro",  name: "니트로",      icon: "🔥", desc: "X 키: 2초간 질주(무적) · 단계당 1회",  max: 5, cost: lv => 40 + lv * 40 },
+  { id: "bumper", name: "강철 범퍼",   icon: "🛡", desc: "부딪혀도 경찰차가 덜 따라붙음",       max: 5, cost: lv => 25 + lv * 25 },
+  { id: "magnet", name: "동전 자석",   icon: "🧲", desc: "근처 동전을 끌어당김",                 max: 5, cost: lv => 20 + lv * 20 },
+];
+const upg = (() => { try { return JSON.parse(store.get("roadUpgrades")) || {}; } catch (_) { return {}; } })();
+const lv = id => upg[id] || 0;
+function buy(i) {
+  const u = UPGRADES[i]; if (!u) return;
+  const l = lv(u.id);
+  if (l >= u.max) { shopMsg = "이미 최대 단계예요"; shopMsgT = 1.2; return sfx(160, 0.12, "square"); }
+  const c = u.cost(l);
+  if (bank < c) { shopMsg = `동전이 ${c - bank}개 모자라요`; shopMsgT = 1.2; return sfx(160, 0.12, "square"); }
+  bank -= c; upg[u.id] = l + 1;
+  store.set("roadBank", bank); store.set("roadUpgrades", JSON.stringify(upg));
+  shopMsg = `${u.name} ${l + 1}단계!`; shopMsgT = 1.2;
+  sfx(660, 0.08, "square", 990); sfx(990, 0.12, "square", 1320);
+}
+let shopMsg = "", shopMsgT = 0, shopFrom = "title";
+function openShop() { if (state === "play") return; shopFrom = state; state = "shop"; audio(); }
+function closeShop() { state = shopFrom === "over" ? "over" : "title"; t = Math.max(t, RESTART_LOCK); }
+// 업그레이드 효과
+const engineRecover = () => CHASE.RECOVER + lv("engine") * 5;
+const engineOpen = () => CHASE.OPEN_SPEED + lv("engine") * 8;
+const bumperHit = () => CHASE.HIT - lv("bumper") * 10;
+const magnetR = () => lv("magnet") ? 60 + lv("magnet") * 30 : 0;
+const NITRO_TIME = 2, NITRO_PUSH = 70, NITRO_MUL = 1.5;
+let nitroLeft = 0;
+
+function reset() {
+  speed = 380; dist = 0; coins = 0; t = 0;
+  obstacles = []; pickups = []; particles = []; popups = [];
+  spawnIn = 1.2; coinIn = 0.6;
+  Object.assign(P, { y: GROUND, vy: 0, jumps: 0, roll: 0, rollCd: 0, hurt: 0, run: 0, onGround: true, dead: false, boost: 0 });
+  nitroLeft = lv("nitro");
+  Object.assign(cop, { gap: CHASE.START, shown: CHASE.START, run: 0, hop: 0, sirenIn: 0, shootIn: SHOOT.FIRST, aim: 0, high: false });
+  bullets = [];
+  endReason = "";
+}
+const score = () => Math.floor(dist / 10) + coins * 25;
+
+// ---------------------------------------------------------------- 입력
+function jump() {
+  if (state === "title") return start();
+  if (state !== "play") return;             // 게임 오버 화면에서는 점프 키로 재시작하지 않음
+  if (P.jumps < 2) {
+    P.vy = -JUMP * (P.jumps ? 0.85 : 1);
+    P.jumps++; P.onGround = false;
+    burst(P.x, P.y, "#9aa0ad", 6);
+    sfx(P.jumps === 1 ? 420 : 600, 0.1, "square", P.jumps === 1 ? 560 : 820);
+  }
+}
+// ↓: 공중에서 누르면 빠르게 내려옴
+function dive() {
+  if (state !== "play" || P.onGround) return;
+  P.vy = Math.max(P.vy, 900);
+}
+// 구르기(C): 차가 한 바퀴 공중제비. 도는 동안 차체가 낮게 말려 충돌 상자가 작아짐
+function roll() {
+  if (state !== "play" || P.roll > 0 || P.rollCd > 0) return;
+  P.roll = ROLL_TIME;
+  burst(P.x, P.y - 20, "#9aa0ad", 6, 120);
+  sfx(300, 0.18, "triangle", 160);
+}
+// 니트로(X): 잠깐 빠르게 달리며 장애물·총알을 뚫고 경찰차와 거리를 벌림
+function nitro() {
+  if (state !== "play" || nitroLeft <= 0 || P.boost > 0) return;
+  nitroLeft--; P.boost = NITRO_TIME;
+  cop.gap = Math.min(CHASE.MAX, cop.gap + NITRO_PUSH);
+  shake = Math.max(shake, 5);
+  popups.push({ x: P.x, y: P.y - 90, txt: "니트로!", life: 0.9 });
+  sfx(180, 0.5, "sawtooth", 900);
+}
+function start() {
+  if (state === "over" && t < RESTART_LOCK) return;  // 게임 오버 직후 오입력 방지
+  reset(); state = "play"; audio();
+}
+const RESTART_LOCK = 1.2;
+const RETRY_BTN = { x: 960 / 2 - 230, y: 344, w: 220, h: 46 };
+const OVER_SHOP_BTN = { x: 960 / 2 + 10, y: 344, w: 220, h: 46 };
+const TITLE_SHOP_BTN = { x: 960 / 2 - 100, y: 424, w: 200, h: 44 };
+const NITRO_BTN = { x: 960 - 130, y: 440, w: 110, h: 70 };
+const SHOP_ROW = i => ({ x: 960 / 2 - 320, y: 128 + i * 70, w: 640, h: 60 });
+const SHOP_BUY = i => ({ x: 960 / 2 + 170, y: 128 + i * 70 + 10, w: 140, h: 40 });
+const SHOP_BACK = { x: 960 / 2 - 100, y: 424, w: 200, h: 44 };
+const inBtn = (b, x, y) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h;
+addEventListener("keydown", e => {
+  if (state === "shop") {
+    if (e.repeat) return;
+    if (/^Digit[1-4]$/.test(e.code)) buy(+e.code.slice(5) - 1);
+    else if (["Escape", "KeyB", "Enter", "Backspace"].includes(e.code)) { e.preventDefault(); closeShop(); }
+    return;
+  }
+  if (["Space", "ArrowUp", "KeyW"].includes(e.code)) { e.preventDefault(); if (!e.repeat) jump(); }
+  else if (["ArrowDown", "KeyS"].includes(e.code)) { e.preventDefault(); dive(); }
+  else if (e.code === "KeyC") { e.preventDefault(); if (!e.repeat) roll(); }
+  else if (e.code === "KeyX") { e.preventDefault(); if (!e.repeat) nitro(); }
+  else if (e.code === "KeyB" && !e.repeat) openShop();
+  else if ((e.code === "Enter" || e.code === "KeyR") && state !== "play" && !e.repeat) start();
+});
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * W;
+  const y = (e.clientY - r.top) / r.height * H;
+  if (state === "shop") {
+    for (let i = 0; i < UPGRADES.length; i++) if (inBtn(SHOP_BUY(i), x, y)) return buy(i);
+    if (inBtn(SHOP_BACK, x, y)) closeShop();
+    return;
+  }
+  if (state === "over") {                   // 게임 오버: '다시 하기' 버튼을 눌러야만 재시작
+    if (inBtn(RETRY_BTN, x, y)) start();
+    else if (inBtn(OVER_SHOP_BTN, x, y) && t > RESTART_LOCK) openShop();
+    return;
+  }
+  if (state === "title" && inBtn(TITLE_SHOP_BTN, x, y)) return openShop();
+  if (state === "play" && nitroLeft > 0 && inBtn(NITRO_BTN, x, y)) return nitro();
+  if (state === "play" && y > H * 0.55) roll(); else jump();
+});
+
+// ---------------------------------------------------------------- 소리 (간단한 합성음)
+let ac = null;
+function audio() { if (!ac) try { ac = new AudioContext(); } catch (_) {} }
+function sfx(freq, dur, type = "square", slideTo = 0) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain(), n = ac.currentTime;
+  o.type = type; o.frequency.setValueAtTime(freq, n);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, n + dur);
+  g.gain.setValueAtTime(0.08, n); g.gain.exponentialRampToValueAtTime(0.001, n + dur);
+  o.connect(g).connect(ac.destination); o.start(n); o.stop(n + dur);
+}
+
+// ---------------------------------------------------------------- 장애물
+// cone(라바콘, 점프) / barrier(공사 바리케이드, 넓음) / drums(드럼통 더미, 높음) / sign(머리 위 도로 표지판: 떨어진 뒤 점프)
+const KINDS = {
+  cone:    { w: 30,  h: 44, y: () => GROUND - 44 },
+  barrier: { w: 84,  h: 48, y: () => GROUND - 48 },
+  drums:   { w: 48,  h: 84, y: () => GROUND - 84 },
+  sign:    { w: 110, h: 64, y: () => 50 },          // 위에 매달려 있다가 가까이 가면 떨어짐
+};
+function spawn() {
+  // 경찰이 조준 중이거나 총알이 날아오는 중이면 새 장애물을 잠시 내보내지 않음 (총알과 장애물이 겹쳐 피할 수 없는 상황 방지)
+  if (cop.aim > 0 || bullets.length) { spawnIn = 0.25; return; }
+  const lvl = Math.min(1, dist / 30000);
+  const pool = ["cone", "cone", "barrier", "sign"];
+  if (dist > 3000) pool.push("drums", "sign");
+  const k = pool[Math.floor(Math.random() * pool.length)];
+  const d = KINDS[k];
+  obstacles.push({ k, x: W + 40, y: d.y(), w: d.w, h: d.h, ph: Math.random() * 6 });
+  // 가끔 라바콘 두 개 연속
+  if (k === "cone" && Math.random() < 0.25 + lvl * 0.3)
+    obstacles.push({ k: "cone", x: W + 40 + 64, y: KINDS.cone.y(), w: 30, h: 44, ph: 0 });
+  const gap = (0.85 + Math.random() * 0.9) * (1 - lvl * 0.35);
+  // 점프 한 번에 날아가는 거리보다 간격이 좁으면 피할 수 없는 조합이 생기므로 최소 간격을 거리로 보장
+  spawnIn = Math.max(gap, 800 / speed) + (k === "barrier" ? 0.25 : 0);
+}
+function spawnCoins() {
+  const n = 3 + Math.floor(Math.random() * 4);
+  const arc = Math.random() < 0.5;
+  for (let i = 0; i < n; i++) {
+    const y = arc ? GROUND - 60 - Math.sin(i / (n - 1) * Math.PI) * 120 : GROUND - 34 - (Math.random() < 0.3 ? 120 : 0);
+    pickups.push({ x: W + 40 + i * 44, y, got: false, ph: i * 0.4 });
+  }
+  coinIn = 1.6 + Math.random() * 1.8;
+}
+
+// 내 차 충돌 상자 (조금 너그럽게)
+function playerBox() {
+  if (P.roll > 0) return { x: P.x - 38, y: P.y - 38, w: 76, h: 32 };
+  return { x: P.x - 44, y: P.y - 44, w: 88, h: 40 };     // 차체보다 살짝 작게: 앞뒤 범퍼 끝은 봐줌
+}
+function hit(a, b) { return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+function obstacleBox(o) {
+  if (o.k === "sign") return o.fall === 2
+    ? { x: o.x + 16, y: o.y + 8, w: o.w - 32, h: o.h - 8 }       // 도로에 떨어진 표지판 잔해 (차가 넓어서 너그럽게)
+    : { x: o.x + 6, y: o.y + 6, w: o.w - 12, h: o.h - 6 };
+  if (o.k === "cone") return { x: o.x + 6, y: o.y + 8, w: o.w - 12, h: o.h - 8 };
+  return { x: o.x + 5, y: o.y + 6, w: o.w - 10, h: o.h - 6 };
+}
+
+// ---------------------------------------------------------------- 효과
+function burst(x, y, col, n, spd = 160) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = spd * (0.4 + Math.random());
+    particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 80, life: 0.5 + Math.random() * 0.3, col });
+  }
+}
+
+// ---------------------------------------------------------------- 갱신
+function update(dt) {
+  t += dt;
+  if (shopMsgT > 0) shopMsgT -= dt;
+  if (state !== "play") { updateFx(dt); return; }
+  speed = Math.min(900, speed + dt * 9);
+  if (P.boost > 0) P.boost -= dt;
+  const v = speed * (P.boost > 0 ? NITRO_MUL : 1);    // 니트로 중엔 화면이 더 빨리 흐름
+  dist += v * dt;
+
+  // 내 차
+  P.vy += GRAV * dt;
+  P.y += P.vy * dt;
+  if (P.y >= GROUND) {
+    if (!P.onGround) { burst(P.x, GROUND, "#9aa0ad", 6, 100); sfx(110, 0.08, "triangle"); }
+    P.y = GROUND; P.vy = 0; P.onGround = true; P.jumps = 0;
+  }
+  if (P.roll > 0) { P.roll -= dt; if (P.roll <= 0) P.rollCd = ROLL_COOLDOWN; }
+  else if (P.rollCd > 0) P.rollCd -= dt;
+  if (P.hurt > 0) P.hurt -= dt;
+  P.run += dt * speed / 40;
+
+  // 생성
+  spawnIn -= dt; if (spawnIn <= 0) spawn();
+  coinIn -= dt; if (coinIn <= 0) spawnCoins();
+
+  const pb = playerBox();
+  for (const o of obstacles) {
+    o.x -= v * dt; o.ph += dt * 3;
+    if (o.k === "sign") updateSign(o, dt);
+    if (!o.broken && P.boost > 0 && hit(pb, obstacleBox(o))) {      // 니트로: 장애물을 부수고 지나감
+      o.broken = true; burst(o.x + o.w / 2, o.y + o.h / 2, "#ffb347", 12, 260); shake = Math.max(shake, 4); sfx(140, 0.12, "sawtooth", 70);
+    }
+    if (!o.broken && P.hurt <= 0 && hit(pb, obstacleBox(o))) crash(o);
+  }
+  updateCop(dt);
+  updateShooting(dt, pb);
+  if (cop.shown <= CHASE.CATCH) return gameOver("caught");      // 경찰차가 실제로 따라붙어야 잡힘
+  obstacles = obstacles.filter(o => o.x > -200);
+
+  const mr = magnetR();
+  for (const c of pickups) {
+    c.x -= v * dt; c.ph += dt * 6;
+    if (mr) {                                   // 동전 자석: 가까운 동전이 차 쪽으로 빨려 옴
+      const dx = P.x - c.x, dy = P.y - 24 - c.y, d = Math.hypot(dx, dy);
+      if (d < mr && d > 1) { const k = Math.min(1, dt * 900 / d); c.x += dx * k; c.y += dy * k; }
+    }
+    if (!c.got && hit(pb, { x: c.x - 12, y: c.y - 12, w: 24, h: 24 })) {
+      c.got = true; coins++;
+      burst(c.x, c.y, "#ffd23f", 8, 120);
+      popups.push({ x: c.x, y: c.y - 10, txt: "+25", life: 0.7 });
+      sfx(880, 0.07, "square", 1320);
+    }
+  }
+  pickups = pickups.filter(c => c.x > -40 && !c.got);
+
+  // 배기가스
+  if (P.boost > 0) for (let i = 0; i < 3; i++)       // 니트로 불꽃
+    particles.push({ x: P.x - 62, y: P.y - 14 + (Math.random() - 0.5) * 8, vx: -v * 0.6 - Math.random() * 200, vy: (Math.random() - 0.5) * 60, life: 0.25, col: Math.random() < 0.5 ? "#ffb347" : "#7fd4ff" });
+  if (Math.random() < dt * 18) particles.push({ x: P.x - 58, y: P.y - 14, vx: -speed * 0.35 - 40, vy: -20 - Math.random() * 30, life: 0.45, col: "rgba(150,155,170,.55)" });
+  updateFx(dt);
+}
+// 도로 표지판: 차가 다가오면 고정 줄이 끊어져 떨어지고, 도로에 부딪히면 잔해가 됨
+const SIGN_FALL_G = 2400, SIGN_DEBRIS_H = 34;
+function updateSign(o, dt) {
+  if (!o.fall && o.x - P.x < speed * 0.95) {
+    o.fall = 1; o.vy = 0;
+    sfx(140, 0.35, "sawtooth", 90);                      // 끼익
+    for (let i = 0; i < 6; i++) particles.push({ x: o.x + o.w / 2 + (Math.random() - 0.5) * 40, y: 50, vx: (Math.random() - 0.5) * 60, vy: 0, life: 0.6, col: "#ffd36a" });
+  } else if (o.fall === 1) {
+    o.vy += SIGN_FALL_G * dt; o.y += o.vy * dt; o.swing = Math.sin(t * 20) * 0.06;
+    if (o.y >= GROUND - o.h) {
+      o.fall = 2; o.y = GROUND - SIGN_DEBRIS_H; o.h = SIGN_DEBRIS_H; o.swing = 0;
+      shake = Math.max(shake, 7);
+      burst(o.x + o.w / 2, GROUND - 10, "#ffd36a", 18, 280);
+      burst(o.x + o.w / 2, GROUND - 10, "#9aa0ad", 8, 200);
+      sfx(900, 0.2, "square", 300); sfx(90, 0.3, "sawtooth", 40);
+    }
+  }
+}
+// 경찰 사격
+// 경찰은 거리와 상관없이 계속 쏨 (최대 거리에서도 경찰차 앞부분과 총구는 화면에 보임)
+function copCanShoot() { return !P.dead; }
+function copGun() {           // 창문 밖으로 내민 총구 위치 (게임 좌표)
+  const x = P.x - cop.shown, y = GROUND - cop.hop;
+  return { x: x + 46, y: y - 54 };
+}
+// 총알은 정해진 높이로 수평으로 날아감: low = 땅에 있는 내 차 몸통 높이, high = 지붕 위 허공 (점프하면 걸림)
+const LANE_LOW = GROUND - 26, LANE_HIGH = GROUND - 100;
+function shotTarget(high) { return { x: P.x + 90, y: high ? LANE_HIGH : LANE_LOW }; }
+function updateShooting(dt, pb) {
+  if (cop.aim > 0) {
+    cop.aim -= dt;
+    if (!copCanShoot()) cop.aim = 0;              // 너무 멀어지면 조준 취소
+    else if (cop.aim <= 0) {                       // 발사
+      const g = copGun();
+      bullets.push({ x: g.x, y: cop.high ? LANE_HIGH : LANE_LOW, vx: SHOOT.BULLET_SPEED, vy: 0, high: cop.high });
+      cop.flash = 0.08;
+      shake = Math.max(shake, 3);
+      sfx(1400, 0.06, "square", 200); sfx(160, 0.18, "sawtooth", 50);   // 탕!
+      const lvl = Math.min(1, dist / 30000);
+      cop.shootIn = (SHOOT.MIN_GAP + Math.random() * (SHOOT.MAX_GAP - SHOOT.MIN_GAP)) * (1 - lvl * 0.35);
+    }
+  } else {
+    cop.shootIn -= dt;
+    if (cop.shootIn <= 0 && copCanShoot() && cop.hop < 5) {      // 경찰차가 점프 중일 땐 쏘지 않음
+      // 총알이 도착할 무렵(앞뒤 0.9초) 넘어야 할 장애물이 있으면 쏘지 않고 잠시 기다림 (둘 다 피할 수 없는 상황 방지)
+      const g = copGun(), tg = shotTarget(true);
+      const arrive = SHOOT.AIM + Math.hypot(tg.x - g.x, tg.y - g.y) / SHOOT.BULLET_SPEED;
+      const busy = obstacles.some(o => {
+        if (o.broken) return false;
+        const tc = (o.x + o.w / 2 - P.x) / speed;      // 그 장애물이 내 차 위치에 오는 시간
+        return tc > -0.4 && Math.abs(tc - arrive) < 0.9;
+      });
+      if (busy) cop.shootIn = 0.2;
+      else {
+        cop.high = Math.random() < 0.4;
+        cop.aim = SHOOT.AIM;
+        sfx(520, 0.08, "square");      // 철컥
+      }
+    }
+  }
+  if (cop.flash > 0) cop.flash -= dt;
+  for (const b of bullets) {
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (!b.done && P.hurt <= 0 && P.boost <= 0 && hit(pb, { x: b.x - 8, y: b.y - 3, w: 16, h: 6 })) {
+      b.done = true;
+      hurt(b.x, b.y, "탕!");
+    }
+  }
+  bullets = bullets.filter(b => !b.done && b.x < W + 40 && b.y > -40 && b.y < H + 40);
+}
+// 다침(장애물·총알 공통): 바로 끝나지 않고 속도가 줄며, 그 사이 경찰차가 따라붙음
+function hurt(x, y, label) {
+  P.hurt = CHASE.HURT_TIME;
+  cop.gap -= bumperHit();
+  speed = Math.max(380, speed * 0.85);
+  shake = Math.max(shake, 10); flash = 0.6;
+  burst(x, y, "#ffb347", 14, 240);
+  popups.push({ x: P.x, y: P.y - 90, txt: label, life: 0.9 });
+  sfx(200, 0.25, "sawtooth", 80);
+}
+function crash(o) {
+  o.broken = true;
+  hurt(o.x + o.w / 2, o.y + o.h / 2, "쾅!");
+}
+// 경찰차: 거리 회복, 화면에 보이는 거리는 부드럽게 따라감, 장애물 앞에서 점프해서 넘어감
+function updateCop(dt) {
+  if (P.hurt <= 0) cop.gap = Math.min(CHASE.MAX, cop.gap + engineRecover() * dt);
+  // 실제 거리는 목표 거리를 천천히 따라감: 다가올 땐 최대 CLOSE_SPEED, 멀어질 땐 최대 OPEN_SPEED(엔진 업그레이드로 빨라짐, 니트로 중엔 2배)
+  const diff = cop.gap - cop.shown;
+  const open = engineOpen() * (P.boost > 0 ? 2 : 1);
+  cop.shown += diff < 0 ? Math.max(diff, -CHASE.CLOSE_SPEED * dt) : Math.min(diff, open * dt);
+  cop.run += dt * speed / 40;
+  const cx = P.x - cop.shown;
+  let hop = 0;
+  for (const o of obstacles) {
+    if (o.k === "sign" && o.fall !== 2) continue;
+    const d = Math.abs(o.x + o.w / 2 - cx);
+    if (d < 110) hop = Math.max(hop, (1 - d / 110) * 100);
+  }
+  cop.hop += (hop - cop.hop) * Math.min(1, dt * 12);
+  // 가까워지면 사이렌 소리
+  cop.sirenIn -= dt;
+  if (cop.shown < 190 && cop.sirenIn <= 0) { sfx(960, 0.22, "square", 720); cop.sirenIn = 0.5; }
+}
+function updateFx(dt) {
+  for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 600 * dt; p.life -= dt; }
+  particles = particles.filter(p => p.life > 0);
+  for (const p of popups) { p.y -= 50 * dt; p.life -= dt; }
+  popups = popups.filter(p => p.life > 0);
+  shake = Math.max(0, shake - dt * 30); flash = Math.max(0, flash - dt * 3);
+}
+function gameOver(reason = "caught") {
+  state = "over"; t = 0; P.dead = true; shake = 14; flash = 1; endReason = reason;
+  cop.gap = cop.shown = CHASE.CATCH - 6;
+  burst(P.x - 50, P.y - 30, "#ff6a4a", 24, 260);
+  sfx(330, 0.5, "sawtooth", 60);
+  const s = score();
+  if (s > best) { best = s; store.set("mansionRunBest", best); }
+  bank += coins; store.set("roadBank", bank);       // 이번 판에 주운 동전을 지갑에 저장
+}
+
+// ---------------------------------------------------------------- 그리기: 배경 (밤 도로, 시차 스크롤)
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+// 먼 도시 건물: 배경 그리기와 '불 켜진 창문' 그리기가 같은 모양을 쓰도록 미리 만들어 둠
+const SKYLINE = [];
+for (let i = 0, x = 0; i < 24; i++) {
+  const w = 50 + ((i * 37) % 60), h = 90 + ((i * 53) % 150);
+  SKYLINE.push({ x, w, h }); x += w + 6;
+}
+const SKY_LEN = SKYLINE.reduce((s, b) => s + b.w + 6, 0);
+const SKY_BASE = 330;
+
+function drawBackground() {
+  // 밤하늘
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND);
+  g.addColorStop(0, "#0c1226"); g.addColorStop(1, "#28304d");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, GROUND);
+
+  // 먼 층: 도시 건물 실루엣 (아주 느리게)
+  const far = (dist * 0.12) % SKY_LEN;
+  ctx.fillStyle = "#1a2036";
+  for (let rep = -1; rep < 2; rep++)
+    for (const b of SKYLINE) {
+      const x = b.x - far + rep * SKY_LEN;
+      if (x > W || x + b.w < 0) continue;
+      ctx.fillRect(x, SKY_BASE - b.h, b.w, b.h + 20);
+    }
+  // 중간 층: 나무와 풀숲
+  const mid = (dist * 0.4) % 260;
+  ctx.fillStyle = "#18251f";
+  for (let x = -mid - 260; x < W + 260; x += 260) {
+    ctx.beginPath(); ctx.arc(x + 60, 350, 46, 0, 7); ctx.arc(x + 110, 340, 58, 0, 7); ctx.arc(x + 170, 355, 40, 0, 7); ctx.fill();
+  }
+  ctx.fillStyle = "#1f2b24"; ctx.fillRect(0, 352, W, GROUND - 352);
+
+  // 가까운 층: 가로등과 가드레일
+  const near = (dist * 0.85) % 380;
+  for (let x = -near - 380; x < W + 380; x += 380) {
+    ctx.fillStyle = "#3a404d";
+    ctx.fillRect(x + 40, 150, 8, GROUND - 150);                       // 기둥
+    ctx.fillRect(x + 40, 150, 70, 6);                                 // 팔
+    ctx.fillStyle = "#596070"; rr(x + 96, 146, 30, 12, 4); ctx.fill(); // 등 (꺼져 있음)
+  }
+  const rail = (dist * 0.85) % 90;
+  ctx.fillStyle = "#4b5160";
+  for (let x = -rail - 90; x < W + 90; x += 90) ctx.fillRect(x, GROUND - 46, 8, 46);   // 가드레일 기둥
+  ctx.fillStyle = "#8a909e"; ctx.fillRect(0, GROUND - 44, W, 12);
+  ctx.fillStyle = "#6a7080"; ctx.fillRect(0, GROUND - 34, W, 4);
+
+  // 도로: 아스팔트 + 차선
+  ctx.fillStyle = "#2a2c33"; ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.fillStyle = "#9a9ca4"; ctx.fillRect(0, GROUND, W, 5);               // 연석
+  const lane = dist % 140;
+  ctx.fillStyle = "#e8e4d0";
+  for (let x = -lane - 140; x < W + 140; x += 140) ctx.fillRect(x, GROUND + 40, 70, 6);
+  ctx.fillStyle = "#e0b43a"; ctx.fillRect(0, H - 20, W, 4); ctx.fillRect(0, H - 13, W, 4);   // 중앙선
+  // 아스팔트 질감
+  ctx.fillStyle = "rgba(255,255,255,.05)";
+  for (let i = 0; i < 40; i++) {
+    const x = ((i * 131 - dist) % W + W) % W, y = GROUND + 10 + ((i * 47) % (H - GROUND - 14));
+    ctx.fillRect(x, y, 3, 2);
+  }
+}
+// 어둠 위에 그리는 스스로 빛나는 것들: 먼 건물 창문 불빛, 달
+function drawEmissive() {
+  ctx.save();
+  ctx.fillStyle = "rgba(240,236,200,.75)";
+  ctx.beginPath(); ctx.arc(820, 80, 20, 0, 7); ctx.fill();
+  ctx.fillStyle = "rgba(240,236,200,.08)";
+  ctx.beginPath(); ctx.arc(820, 80, 60, 0, 7); ctx.fill();
+  const far = (dist * 0.12) % SKY_LEN;
+  for (let rep = -1; rep < 2; rep++)
+    SKYLINE.forEach((b, i) => {
+      const x = b.x - far + rep * SKY_LEN;
+      if (x > W || x + b.w < 0) return;
+      for (let wy = SKY_BASE - b.h + 10; wy < SKY_BASE - 10; wy += 16)
+        for (let wx = 6; wx < b.w - 8; wx += 12) {
+          if (((i * 7 + wx * 3 + wy) % 11) > 2) continue;      // 일부 창문만 불이 켜짐
+          ctx.fillStyle = ((wx + wy + i) % 3) ? "rgba(255,214,120,.55)" : "rgba(170,200,255,.45)";
+          ctx.fillRect(x + wx, wy, 5, 7);
+        }
+    });
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- 그리기: 장애물
+function drawObstacle(o) {
+  const { x, y, w, h } = o;
+  ctx.save();
+  if (o.broken) ctx.globalAlpha = 0.35;     // 이미 부딪힌 장애물은 흐리게 (다시 걸리지 않음)
+  if (o.k === "cone") {
+    ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.beginPath(); ctx.ellipse(x + w / 2, GROUND, w * 0.7, 4, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = "#1d1f24"; ctx.fillRect(x - 4, y + h - 6, w + 8, 6);
+    ctx.fillStyle = "#ff6a1f";
+    ctx.beginPath(); ctx.moveTo(x + w / 2 - 4, y); ctx.lineTo(x + w / 2 + 4, y); ctx.lineTo(x + w, y + h - 6); ctx.lineTo(x, y + h - 6); ctx.fill();
+    ctx.fillStyle = "#f2f2f2";
+    ctx.beginPath(); ctx.moveTo(x + 9, y + 14); ctx.lineTo(x + w - 9, y + 14); ctx.lineTo(x + w - 6, y + 22); ctx.lineTo(x + 6, y + 22); ctx.fill();
+  } else if (o.k === "barrier") {
+    ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.beginPath(); ctx.ellipse(x + w / 2, GROUND, w * 0.55, 4, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = "#c9ccd2";
+    ctx.fillRect(x + 8, y + 10, 6, h - 10); ctx.fillRect(x + w - 14, y + 10, 6, h - 10);   // 다리
+    // 빨강·흰색 줄무늬 판
+    ctx.save(); rr(x, y + 4, w, 22, 3); ctx.clip();
+    ctx.fillStyle = "#f2f2f2"; ctx.fillRect(x, y + 4, w, 22);
+    ctx.fillStyle = "#e0303f";
+    for (let i = -2; i < 8; i++) { ctx.beginPath(); ctx.moveTo(x + i * 18, y + 26); ctx.lineTo(x + i * 18 + 9, y + 26); ctx.lineTo(x + i * 18 + 31, y + 4); ctx.lineTo(x + i * 18 + 22, y + 4); ctx.fill(); }
+    ctx.restore();
+    ctx.fillStyle = "#ffb020"; ctx.beginPath(); ctx.arc(x + w / 2, y + 1, 5, 0, 7); ctx.fill();   // 경고등
+  } else if (o.k === "drums") {
+    ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.beginPath(); ctx.ellipse(x + w / 2, GROUND, w * 0.7, 4, 0, 0, 7); ctx.fill();
+    for (const [dy, col] of [[h / 2, "#2f6fb0"], [0, "#c2412f"]]) {
+      ctx.fillStyle = col; rr(x + 2, y + dy, w - 4, h / 2 - 2, 4); ctx.fill();
+      ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.fillRect(x + 2, y + dy + 10, w - 4, 3); ctx.fillRect(x + 2, y + dy + h / 2 - 15, w - 4, 3);
+      ctx.fillStyle = "rgba(255,255,255,.18)"; ctx.fillRect(x + 8, y + dy + 4, 5, h / 2 - 10);
+    }
+    ctx.fillStyle = "#f0d23a"; ctx.font = "bold 12px sans-serif"; ctx.textAlign = "center"; ctx.fillText("⚠", x + w / 2, y + h / 2 + 26);
+  } else if (o.k === "sign" && o.fall === 2) {
+    // 도로에 떨어진 표지판 잔해
+    const cx = x + w / 2;
+    ctx.fillStyle = "rgba(0,0,0,.35)"; ctx.beginPath(); ctx.ellipse(cx, GROUND, w * 0.55, 6, 0, 0, 7); ctx.fill();
+    ctx.save(); ctx.translate(cx, GROUND - 16); ctx.rotate(-0.12);
+    ctx.fillStyle = "#1f7a44"; rr(-w / 2, -14, w, 28, 4); ctx.fill();
+    ctx.strokeStyle = "#e8f0ea"; ctx.lineWidth = 2; ctx.strokeRect(-w / 2 + 4, -10, w - 8, 20);
+    ctx.restore();
+    ctx.strokeStyle = "#8a909e"; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(x + 6, GROUND - 4); ctx.lineTo(x + 30, GROUND - 30); ctx.moveTo(x + w - 10, GROUND - 2); ctx.lineTo(x + w + 14, GROUND - 22); ctx.stroke();
+  } else if (o.k === "sign") {
+    const cx = x + w / 2;
+    // 매단 줄 (떨어지는 중이면 위에 끊어진 줄만 남음)
+    ctx.strokeStyle = "#8a909e"; ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (o.fall) { ctx.moveTo(cx - 34, 0); ctx.lineTo(cx - 30, 30); ctx.moveTo(cx + 34, 0); ctx.lineTo(cx + 37, 26); }
+    else { ctx.moveTo(cx - 34, 0); ctx.lineTo(cx - 34, y + 4); ctx.moveTo(cx + 34, 0); ctx.lineTo(cx + 34, y + 4); }
+    ctx.stroke();
+    if (o.fall === 1) { ctx.translate(cx, y + h / 2); ctx.rotate(o.swing || 0); ctx.translate(-cx, -(y + h / 2)); }
+    ctx.fillStyle = "#1f7a44"; rr(x, y, w, h, 6); ctx.fill();
+    ctx.strokeStyle = "#e8f0ea"; ctx.lineWidth = 3; rr(x + 5, y + 5, w - 10, h - 10, 4); ctx.stroke();
+    ctx.fillStyle = "#e8f0ea"; ctx.font = "bold 18px 'Malgun Gothic', sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("출구 →", cx, y + h / 2 + 7);
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- 그리기: 자동차 (공용)
+// 차 한 대를 원점(차 가운데, 바퀴 바닥) 기준으로 그림. 앞이 +x
+function drawCarBody(o) {
+  const spin = o.wheel || 0;
+  // 차체 아래 그림자는 바깥에서 그림
+  // 바퀴
+  for (const wx of [-34, 34]) {
+    ctx.save(); ctx.translate(wx, -14); ctx.rotate(spin);
+    ctx.fillStyle = "#121318"; ctx.beginPath(); ctx.arc(0, 0, 14, 0, 7); ctx.fill();
+    ctx.fillStyle = "#8a909e"; ctx.beginPath(); ctx.arc(0, 0, 7, 0, 7); ctx.fill();
+    ctx.fillStyle = "#3a3d46"; ctx.fillRect(-1.5, -7, 3, 14); ctx.fillRect(-7, -1.5, 14, 3);
+    ctx.restore();
+  }
+  // 아래 차체
+  ctx.fillStyle = o.body; rr(-58, -44, 116, 28, 10); ctx.fill();
+  ctx.fillStyle = o.dark; ctx.fillRect(-58, -24, 116, 6);
+  // 바퀴 아치
+  ctx.fillStyle = "#121318";
+  for (const wx of [-34, 34]) { ctx.beginPath(); ctx.arc(wx, -16, 17, Math.PI, 0); ctx.fill(); }
+  for (const wx of [-34, 34]) { ctx.save(); ctx.translate(wx, -14); ctx.rotate(spin); ctx.fillStyle = "#8a909e"; ctx.beginPath(); ctx.arc(0, 0, 7, 0, 7); ctx.fill(); ctx.fillStyle = "#3a3d46"; ctx.fillRect(-1.5, -7, 3, 14); ctx.fillRect(-7, -1.5, 14, 3); ctx.restore(); }
+  // 윗 차체(지붕)
+  ctx.fillStyle = o.roof || o.body;
+  ctx.beginPath(); ctx.moveTo(-34, -44); ctx.lineTo(-22, -66); ctx.lineTo(18, -66); ctx.lineTo(36, -44); ctx.fill();
+  // 창문
+  ctx.fillStyle = "#9fc3e8";
+  ctx.beginPath(); ctx.moveTo(-28, -46); ctx.lineTo(-19, -62); ctx.lineTo(-3, -62); ctx.lineTo(-3, -46); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(1, -46); ctx.lineTo(1, -62); ctx.lineTo(15, -62); ctx.lineTo(29, -46); ctx.fill();
+  // 운전자
+  if (o.driver) o.driver();
+  // 유리 반사
+  ctx.fillStyle = "rgba(255,255,255,.25)";
+  ctx.beginPath(); ctx.moveTo(4, -48); ctx.lineTo(10, -60); ctx.lineTo(13, -60); ctx.lineTo(7, -48); ctx.fill();
+  // 문 손잡이, 전조등, 후미등
+  ctx.fillStyle = o.dark; ctx.fillRect(-6, -40, 10, 3);
+  ctx.fillStyle = "#fff6cc"; rr(50, -40, 9, 8, 3); ctx.fill();
+  ctx.fillStyle = "#ff2b3a"; rr(-59, -40, 6, 9, 2); ctx.fill();
+  ctx.fillStyle = "#c9ced8"; ctx.fillRect(52, -22, 8, 5); ctx.fillRect(-60, -22, 8, 5);   // 범퍼
+}
+
+// 내 차: 빨간 스포츠카, 창문 안에 모자 쓴 주인공
+function drawPlayer() {
+  ctx.save();
+  if (P.hurt > 0 && !P.dead && Math.floor(t * 14) % 2 === 0) ctx.globalAlpha = 0.45;   // 부딪힌 뒤 무적 시간: 깜빡임
+  ctx.translate(P.x, P.y);
+  ctx.fillStyle = "rgba(0,0,0,.35)";
+  const shadowS = Math.max(0.4, 1 - (GROUND - P.y) / 260);
+  ctx.beginPath(); ctx.ellipse(0, GROUND - P.y, 60 * shadowS, 6 * shadowS, 0, 0, 7); ctx.fill();
+  // 차 기울기: 구르기 = 한 바퀴, 점프 = 오를 때 앞이 들림, 잡힘 = 살짝 찌그러짐
+  let tilt = 0;
+  if (P.roll > 0 && !P.dead) tilt = -(1 - P.roll / ROLL_TIME) * Math.PI * 2;
+  else if (!P.onGround) tilt = Math.max(-0.18, Math.min(0.18, P.vy / 4000));
+  else if (P.dead) tilt = 0.05;
+  ctx.translate(0, -30); ctx.rotate(tilt); ctx.translate(0, 30 + (P.onGround && !P.dead ? Math.sin(P.run * 3) * 0.8 : 0));
+  drawCarBody({
+    body: "#d8323f", dark: "#8e1a24", roof: "#c22a36", wheel: state === "title" ? t * 8 : P.run * 1.2,
+    driver() {
+      ctx.fillStyle = "#f3c9a0"; ctx.beginPath(); ctx.arc(10, -54, 7, 0, 7); ctx.fill();          // 얼굴
+      ctx.fillStyle = "#1d1b2a"; ctx.beginPath(); ctx.arc(14, -55, 1.6, 0, 7); ctx.fill();
+      ctx.fillStyle = "#6b4a2a"; ctx.fillRect(2, -62, 17, 3);                                       // 모자 챙
+      ctx.fillStyle = "#7d5733"; rr(5, -68, 11, 7, 3); ctx.fill();                                   // 모자
+      ctx.fillStyle = "#e0563f"; ctx.fillRect(4, -48, 12, 3);                                       // 옷
+      ctx.strokeStyle = "#2a2d34"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(24, -50, 5, 0, 7); ctx.stroke();   // 핸들
+    },
+  });
+  if (P.dead) {   // 연기
+    ctx.fillStyle = "rgba(120,120,130,.5)";
+    for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(40 + i * 8, -60 - i * 14 - (t * 30) % 14, 8 + i * 3, 0, 7); ctx.fill(); }
+  }
+  // 전조등 위치·방향을 게임 좌표로 저장 (해상도 배율·화면 흔들림 제외, 구르는 중에도 빛은 앞으로)
+  const m = ctx.getTransform();
+  const lx = (m.a * 58 + m.c * -36 + m.e) / SX - shakeX, ly = (m.b * 58 + m.d * -36 + m.f) / SY - shakeY;
+  P.lamp = P.roll > 0 && !P.dead
+    ? { x: P.x + 58, y: P.y - 36, ang: 0.07 }
+    : { x: lx, y: ly, ang: tilt + 0.07 };
+  ctx.restore();
+}
+
+// 쫓아오는 경찰차: 흰·검정 차체, 지붕 경광등, 창문 안에 경찰
+function drawCop() {
+  const x = P.x - cop.shown;
+  cop.lamp = null; cop.siren = null;
+  if (x < -90) return;
+  const y = GROUND - cop.hop;
+  const caught = state === "over";
+  const red = Math.floor(t * 6) % 2 === 0;
+  ctx.save();
+  ctx.fillStyle = "rgba(0,0,0,.35)";
+  ctx.beginPath(); ctx.ellipse(x, GROUND, 60, 6, 0, 0, 7); ctx.fill();
+  ctx.translate(x, y);
+  const tilt = cop.hop > 8 ? -0.08 : 0;
+  ctx.translate(0, -30); ctx.rotate(tilt); ctx.translate(0, 30);
+  drawCarBody({
+    body: "#f2f3f5", dark: "#1a1d26", roof: "#f2f3f5", wheel: cop.run * 1.2,
+    driver() {
+      ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(10, -54, 7, 0, 7); ctx.fill();
+      ctx.fillStyle = "#1d1b2a"; ctx.beginPath(); ctx.arc(14, -55, 1.6, 0, 7); ctx.fill();
+      ctx.fillStyle = "#1a2550"; rr(3, -66, 15, 7, 3); ctx.fill(); ctx.fillStyle = "#0b0f1c"; ctx.fillRect(8, -60, 13, 2);   // 경찰 모자
+      ctx.fillStyle = "#e8c24a"; ctx.beginPath(); ctx.arc(10, -63, 1.8, 0, 7); ctx.fill();
+      ctx.fillStyle = "#24356b"; ctx.fillRect(4, -48, 12, 3);
+    },
+  });
+  // 경찰차 무늬: 검은 앞뒤 + "경찰" 글씨
+  ctx.fillStyle = "#1a1d26"; ctx.fillRect(-58, -44, 22, 20); ctx.fillRect(38, -44, 20, 20);
+  ctx.fillStyle = "#24356b"; ctx.font = "bold 11px 'Malgun Gothic', sans-serif"; ctx.textAlign = "center"; ctx.fillText("경찰", 0, -27);
+  ctx.fillStyle = "#fff6cc"; rr(50, -40, 9, 8, 3); ctx.fill();
+  // 지붕 경광등
+  ctx.fillStyle = "#1a1d26"; ctx.fillRect(-14, -71, 28, 5);
+  ctx.fillStyle = red ? "#ff3b4e" : "#5a1a22"; rr(-14, -77, 13, 7, 2); ctx.fill();
+  ctx.fillStyle = red ? "#1a2a5a" : "#3b7bff"; rr(1, -77, 13, 7, 2); ctx.fill();
+  if (caught) { ctx.font = "bold 24px sans-serif"; ctx.fillStyle = "#ffd23f"; ctx.fillText("!", 0, -86); }
+  // 사격 자세: 창문 밖으로 팔을 내밀어 총을 겨눔
+  if (!caught && (cop.aim > 0 || cop.flash > 0)) {
+    const tg = shotTarget(cop.high), g = copGun();
+    const ang = Math.atan2(tg.y - g.y, tg.x - g.x);
+    ctx.save(); ctx.translate(22, -52); ctx.rotate(ang);
+    ctx.fillStyle = "#24356b"; rr(0, -4, 22, 8, 4); ctx.fill();          // 팔
+    ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(22, 0, 4.5, 0, 7); ctx.fill();
+    ctx.fillStyle = "#2a2d34"; ctx.fillRect(22, -4, 14, 5); ctx.fillRect(22, 0, 5, 7);   // 권총
+    ctx.restore();
+    if (cop.aim > 0 && Math.floor(t * 10) % 2 === 0) { ctx.font = "bold 24px sans-serif"; ctx.fillStyle = "#ff4a5a"; ctx.textAlign = "center"; ctx.fillText("!", 0, -88); }
+  }
+  const m = ctx.getTransform();
+  cop.lamp = { x: (m.a * 58 + m.c * -36 + m.e) / SX - shakeX, y: (m.b * 58 + m.d * -36 + m.f) / SY - shakeY, ang: tilt + 0.03 };
+  cop.siren = { x: (m.c * -74 + m.e) / SX - shakeX, y: (m.d * -74 + m.f) / SY - shakeY, red };
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- 그리기: 기타
+function drawCoin(c) {
+  const sx = Math.abs(Math.cos(c.ph));
+  ctx.fillStyle = "rgba(255,220,100,.25)"; ctx.beginPath(); ctx.arc(c.x, c.y, 18, 0, 7); ctx.fill();
+  ctx.fillStyle = "#b8861f"; ctx.beginPath(); ctx.ellipse(c.x, c.y, 11 * sx + 2, 11, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.ellipse(c.x, c.y, 8 * sx + 1, 8, 0, 0, 7); ctx.fill();
+}
+function text(s, x, y, size, col = "#fff", align = "center") {
+  ctx.font = `bold ${size}px "Malgun Gothic", system-ui, sans-serif`;
+  ctx.textAlign = align; ctx.lineJoin = "round";
+  ctx.lineWidth = Math.max(4, size / 5); ctx.strokeStyle = "#1d1b2a"; ctx.strokeText(s, x, y);
+  ctx.fillStyle = col; ctx.fillText(s, x, y);
+}
+function panel(x, y, w, h) {
+  ctx.fillStyle = "rgba(20,22,34,.82)"; rr(x, y, w, h, 18); ctx.fill();
+  ctx.strokeStyle = "#d9a441"; ctx.lineWidth = 3; ctx.stroke();
+}
+
+// ---------------------------------------------------------------- 어둠 + 불빛
+// 어둠을 별도 캔버스에 칠한 뒤 불빛 자리만 지워서(destination-out) 위에 덮음
+const dark = document.createElement("canvas");
+dark.width = W; dark.height = H;
+const dctx = dark.getContext("2d");
+const BEAM_LEN = 680, BEAM_HALF = 0.3;      // 전조등 빛줄기 길이와 반쪽 각도(약 17°)
+function hole(x, y, r, strength = 1) {
+  const g = dctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(0,0,0,${strength})`);
+  g.addColorStop(0.55, `rgba(0,0,0,${strength * 0.55})`);
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  dctx.fillStyle = g;
+  dctx.beginPath(); dctx.arc(x, y, r, 0, Math.PI * 2); dctx.fill();
+}
+function cone(c2, L, len, half, alpha) {
+  const g = c2.createRadialGradient(L.x, L.y, 0, L.x, L.y, len);
+  g.addColorStop(0, `rgba(0,0,0,${alpha})`);
+  g.addColorStop(0.6, `rgba(0,0,0,${alpha * 0.85})`);
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  c2.fillStyle = g;
+  c2.beginPath(); c2.moveTo(L.x, L.y);
+  c2.arc(L.x, L.y, len, L.ang - half, L.ang + half);
+  c2.closePath(); c2.fill();
+}
+function drawDarkness() {
+  dctx.globalCompositeOperation = "source-over";
+  dctx.clearRect(0, 0, W, H);
+  // 밤 도로는 깜깜함: 전조등이 비추는 곳만 보임
+  dctx.fillStyle = "#000";
+  dctx.fillRect(0, 0, W, H);
+  dctx.globalCompositeOperation = "destination-out";
+  const L = P.lamp;
+  if (!L) { ctx.drawImage(dark, 0, 0); return; }
+  // 부딪히면 전조등이 깜빡임
+  const flick = P.dead ? (Math.random() < 0.3 ? 0.2 : 0.85) : (P.hurt > 0 && Math.random() < 0.15 ? 0.6 : 1);
+  cone(dctx, L, BEAM_LEN, BEAM_HALF, flick);
+  // 떨어지는 표지판은 불꽃이 튀어서 어둠 속에서도 보임
+  for (const o of obstacles) if (o.k === "sign" && o.fall === 1) hole(o.x + o.w / 2, o.y + o.h / 2, 90, 0.75);
+  dctx.filter = "blur(6px)"; cone(dctx, L, BEAM_LEN, BEAM_HALF, flick * 0.5); dctx.filter = "none";   // 가장자리를 부드럽게
+  // 차 주변에 번지는 약한 빛 (내 차가 보이도록)
+  hole(P.x, P.y - 34, 105, 0.6 * flick);
+  // 경찰차 전조등: 뒤에서 내 차 쪽을 비춤 + 지붕 경광등 불빛
+  const C = cop.lamp;
+  if (C) cone(dctx, C, Math.max(200, cop.shown + 160), 0.22, 0.8);
+  if (state !== "title" && cop.siren) { hole(cop.siren.x, cop.siren.y, 130, 0.55); hole(cop.siren.x, cop.siren.y + 50, 90, 0.5); }
+  if (cop.flash > 0) { const g = copGun(); hole(g.x, g.y, 140, 0.9); }
+  for (const b of bullets) hole(b.x, b.y, 40, 0.5);                        // 총알이 지나가며 주변을 살짝 밝힘      // 총구 불꽃이 주변을 순간 밝힘
+  ctx.drawImage(dark, 0, 0);
+  // 경광등 색 번짐 (빨강·파랑)
+  if (state !== "title" && cop.siren) {
+    ctx.save(); ctx.globalCompositeOperation = "lighter";
+    const sg = ctx.createRadialGradient(cop.siren.x, cop.siren.y, 0, cop.siren.x, cop.siren.y, 170);
+    sg.addColorStop(0, cop.siren.red ? "rgba(255,40,60,.5)" : "rgba(50,110,255,.5)"); sg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = sg; ctx.fillRect(cop.siren.x - 170, cop.siren.y - 170, 340, 340);
+    ctx.restore();
+  }
+  // 전조등 빛줄기에 따뜻한 색감과 떠다니는 먼지
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const g = ctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, BEAM_LEN);
+  g.addColorStop(0, `rgba(255,240,190,${0.22 * flick})`);
+  g.addColorStop(1, "rgba(255,240,190,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.moveTo(L.x, L.y);
+  ctx.arc(L.x, L.y, BEAM_LEN, L.ang - BEAM_HALF * 0.8, L.ang + BEAM_HALF * 0.8);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = `rgba(255,245,210,${0.35 * flick})`;
+  for (let i = 0; i < 18; i++) {
+    const r = ((i * 97 + t * 40) % BEAM_LEN);
+    const an = L.ang + Math.sin(i * 12.9 + t * 0.7) * BEAM_HALF * 0.8;
+    ctx.fillRect(L.x + Math.cos(an) * r, L.y + Math.sin(an) * r, 2, 2);
+  }
+  // 전조등·후미등 자체의 반짝임
+  const glow = (x, y, r, col) => { const gg = ctx.createRadialGradient(x, y, 0, x, y, r); gg.addColorStop(0, col); gg.addColorStop(1, "rgba(0,0,0,0)"); ctx.fillStyle = gg; ctx.fillRect(x - r, y - r, r * 2, r * 2); };
+  glow(L.x, L.y, 26, `rgba(255,250,220,${0.8 * flick})`);
+  if (!P.dead) glow(P.x - 58, P.y - 36, 22, "rgba(255,40,50,.6)");
+  if (C) glow(C.x, C.y, 24, "rgba(255,250,220,.7)");
+  ctx.restore();
+}
+
+// 조준선·총알·총구 불꽃 (어둠 위에 그려서 항상 보임)
+function drawShots() {
+  if (state !== "play" && state !== "over") return;
+  ctx.save();
+  if (cop.aim > 0 && copCanShoot()) {
+    // 예고: 총알이 날아갈 길을 빨간 점선으로 표시 (발사 직전엔 더 진하게)
+    const g = copGun(), tg = shotTarget(cop.high);
+    const k = 1 - cop.aim / SHOOT.AIM;
+    ctx.strokeStyle = `rgba(255,50,60,${0.35 + 0.55 * k})`;
+    ctx.lineWidth = 2; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -t * 60;
+    ctx.beginPath(); ctx.moveTo(g.x, g.y); ctx.lineTo(g.x + 20, tg.y); ctx.lineTo(W + 20, tg.y); ctx.stroke();
+    ctx.setLineDash([]);
+    text(cop.high ? "위쪽 조준! 점프 금지" : "조준! 점프로 피하세요", P.x + 60, cop.high ? GROUND - 120 : GROUND - 96, 15, "#ff6a6a");
+  }
+  if (cop.flash > 0) {
+    const g = copGun();
+    ctx.globalCompositeOperation = "lighter";
+    const fg = ctx.createRadialGradient(g.x + 10, g.y, 0, g.x + 10, g.y, 30);
+    fg.addColorStop(0, "rgba(255,240,180,1)"); fg.addColorStop(1, "rgba(255,140,40,0)");
+    ctx.fillStyle = fg; ctx.fillRect(g.x - 20, g.y - 30, 60, 60);
+    ctx.globalCompositeOperation = "source-over";
+  }
+  for (const b of bullets) {
+    const sp = Math.hypot(b.vx, b.vy), dx = b.vx / sp, dy = b.vy / sp;
+    const grad = ctx.createLinearGradient(b.x - dx * 40, b.y - dy * 40, b.x, b.y);
+    grad.addColorStop(0, "rgba(255,200,80,0)"); grad.addColorStop(1, "rgba(255,230,150,.9)");
+    ctx.strokeStyle = grad; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(b.x - dx * 40, b.y - dy * 40); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.fillStyle = "#fff3c4"; ctx.beginPath(); ctx.arc(b.x, b.y, 3, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// 화면 위 가운데: 경찰차와의 거리 게이지. 가까울수록 빨갛게, 아주 가까우면 화면 왼쪽이 붉게 번쩍임
+function drawChaseMeter() {
+  const r = Math.max(0, Math.min(1, (cop.shown - CHASE.CATCH) / (CHASE.MAX - CHASE.CATCH)));
+  const bx = W / 2 - 130, by = 30, bw = 260, bh = 14;
+  text("경찰차와의 거리", W / 2, 24, 14, "#e8dcc4");
+  ctx.fillStyle = "rgba(0,0,0,.6)"; rr(bx - 2, by - 2, bw + 4, bh + 4, 9); ctx.fill();
+  ctx.fillStyle = r > 0.55 ? "#4fd17a" : r > 0.3 ? "#ffc23f" : "#ff4a5a";
+  rr(bx, by, Math.max(bh, bw * r), bh, 7); ctx.fill();
+  ctx.fillStyle = Math.floor(t * 6) % 2 ? "#ff3b4e" : "#3b7bff";
+  ctx.beginPath(); ctx.arc(bx - 14, by + bh / 2, 7, 0, 7); ctx.fill();
+  ctx.fillStyle = "#d8323f"; ctx.beginPath(); ctx.arc(bx + bw + 14, by + bh / 2, 7, 0, 7); ctx.fill();
+  if (r < 0.3) {
+    const pulse = 0.25 + 0.2 * Math.sin(t * 12);
+    const g = ctx.createLinearGradient(0, 0, 160, 0);
+    g.addColorStop(0, `rgba(255,30,50,${pulse})`); g.addColorStop(1, "rgba(255,30,50,0)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 160, H);
+    if (Math.floor(t * 3) % 2 === 0) text("경찰차가 바로 뒤에!", W / 2, 70, 20, "#ff6a6a");
+  }
+}
+
+function draw() {
+  ctx.setTransform(SX, 0, 0, SY, 0, 0);
+  // 흔들릴 때 가장자리에 이전 화면이 번져 남지 않도록 매 프레임 바닥을 칠함
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  shakeX = shake > 0 ? (Math.random() - 0.5) * shake : 0;
+  shakeY = shake > 0 ? (Math.random() - 0.5) * shake : 0;
+  ctx.translate(shakeX, shakeY);
+  drawBackground();
+  for (const c of pickups) drawCoin(c);
+  for (const o of obstacles) drawObstacle(o);
+  if (state !== "title" && !(state === "shop" && shopFrom === "title")) drawCop();
+  drawPlayer();
+  for (const p of particles) { ctx.globalAlpha = Math.min(1, p.life * 2); ctx.fillStyle = p.col; ctx.fillRect(p.x - 3, p.y - 3, 6, 6); }
+  ctx.globalAlpha = 1;
+  drawDarkness();
+  drawEmissive();
+  drawShots();
+  for (const p of popups) { ctx.globalAlpha = Math.min(1, p.life * 2); text(p.txt, p.x, p.y, 20, "#ffd23f"); }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  // 비네트
+  const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.95);
+  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(0,0,0,.45)");
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  if (flash > 0) { ctx.fillStyle = `rgba(255,80,60,${flash * 0.35})`; ctx.fillRect(0, 0, W, H); }
+
+  if (state === "play") {
+    text(`${score()}`, W - 24, 56, 34, "#fff", "right");
+    text(`최고 ${best}`, W - 24, 84, 16, "#ffd23f", "right");
+    ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(34, 46, 10, 0, 7); ctx.fill();
+    text(`× ${coins}`, 52, 54, 22, "#fff", "left");
+    text(`${Math.floor(dist / 100)} m`, 24, 84, 16, "#e8dcc4", "left");
+    drawChaseMeter();
+    if (lv("nitro")) {                          // 니트로 버튼 (X 키 또는 터치)
+      const b = NITRO_BTN, on = nitroLeft > 0 && P.boost <= 0;
+      ctx.globalAlpha = on || P.boost > 0 ? 1 : 0.35;
+      ctx.fillStyle = P.boost > 0 ? "#ff8f3a" : "rgba(30,34,52,.85)"; rr(b.x, b.y, b.w, b.h, 14); ctx.fill();
+      ctx.strokeStyle = "#7fd4ff"; ctx.lineWidth = 2; ctx.stroke();
+      text(`🔥 ×${nitroLeft}`, b.x + b.w / 2, b.y + 34, 22, "#fff");
+      text("니트로 X", b.x + b.w / 2, b.y + 58, 13, "#cfe8ff");
+      ctx.globalAlpha = 1;
+    }
+  } else if (state === "title") {
+    panel(W / 2 - 280, 90, 560, 320);
+    text("한밤의 도로 추격전", W / 2, 160, 44, "#ffd23f");
+    text("경찰차를 따돌리고 끝까지 달려라!", W / 2, 198, 20, "#f6efe2");
+    text("점프  Space · ↑ · W   (공중에서 한 번 더)", W / 2, 248, 18, "#fff");
+    text("공중제비  C      빠른 착지  ↓ · S", W / 2, 278, 18, "#fff");
+    text("터치: 위쪽 = 점프 · 아래쪽 = 공중제비", W / 2, 308, 16, "#e8dcc4");
+    text("🚨 부딪히거나 총에 맞으면 경찰차가 따라붙어요", W / 2, 336, 16, "#8fb4ff");
+    if (Math.floor(t * 2) % 2 === 0) text("눌러서 시작", W / 2, 384, 26, "#ff8f6a");
+    button(TITLE_SHOP_BTN, "🛒 상점 (B)", "#2f6fd6");
+    drawBank(W - 24, 40);
+  } else if (state === "over") {
+    panel(W / 2 - 260, 120, 520, 330);
+    text(endReason === "caught" ? "🚨 경찰차에 잡혔어요!" : "앗, 부딪혔어요!", W / 2, 186, 36, "#ff8f6a");
+    text(`점수 ${score()}`, W / 2, 238, 30, "#fff");
+    text(`${Math.floor(dist / 100)} m · 동전 +${coins}개 (지갑 ${bank}개)`, W / 2, 272, 18, "#e8dcc4");
+    text(score() >= best && best > 0 ? "★ 새 최고 기록! ★" : `최고 기록 ${best}`, W / 2, 306, 20, "#ffd23f");
+    ctx.globalAlpha = t > RESTART_LOCK ? 1 : 0.4;
+    button(RETRY_BTN, "다시 하기", "#e0563f");
+    button(OVER_SHOP_BTN, "🛒 상점 (B)", "#2f6fd6");
+    ctx.globalAlpha = 1;
+    text("Enter · R = 다시 하기   B = 상점", W / 2, 420, 14, "#e8dcc4");
+  } else if (state === "shop") drawShop();
+}
+function button(b, label, col) {
+  ctx.fillStyle = col; rr(b.x, b.y, b.w, b.h, 12); ctx.fill();
+  ctx.strokeStyle = "#ffd23f"; ctx.lineWidth = 2; ctx.stroke();
+  text(label, b.x + b.w / 2, b.y + b.h / 2 + 8, 21, "#fff");
+}
+function drawBank(x, y) {
+  ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(x - 8, y - 7, 10, 0, 7); ctx.fill();
+  ctx.fillStyle = "#b8861f"; ctx.beginPath(); ctx.arc(x - 8, y - 7, 5, 0, 7); ctx.fill();
+  text(`${bank}`, x - 26, y, 22, "#fff", "right");
+}
+function drawShop() {
+  ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillRect(0, 0, W, H);
+  panel(W / 2 - 350, 30, 700, 480);
+  text("🛒 정비소", W / 2, 84, 36, "#ffd23f");
+  if (shopMsgT > 0) { ctx.globalAlpha = Math.min(1, shopMsgT * 2); text(shopMsg, W / 2, 114, 19, "#ffd23f"); ctx.globalAlpha = 1; }
+  else text("길에서 주운 동전으로 차를 업그레이드하세요", W / 2, 112, 15, "#e8dcc4");
+  drawBank(W / 2 + 330, 80);
+  UPGRADES.forEach((u, i) => {
+    const r = SHOP_ROW(i), b = SHOP_BUY(i), l = lv(u.id), maxed = l >= u.max, c = u.cost(l);
+    ctx.fillStyle = "rgba(255,255,255,.06)"; rr(r.x, r.y, r.w, r.h, 12); ctx.fill();
+    text(u.icon, r.x + 34, r.y + 40, 28, "#fff");
+    text(`${i + 1}. ${u.name}`, r.x + 66, r.y + 26, 20, "#fff", "left");
+    text(u.desc, r.x + 66, r.y + 49, 14, "#cfc6b4", "left");
+    for (let k = 0; k < u.max; k++) {          // 단계 표시
+      ctx.fillStyle = k < l ? "#ffd23f" : "rgba(255,255,255,.15)";
+      rr(r.x + 380 + k * 22, r.y + 22, 16, 16, 4); ctx.fill();
+    }
+    ctx.globalAlpha = maxed || bank < c ? 0.45 : 1;
+    button(b, maxed ? "최대" : `● ${c}`, maxed ? "#555a66" : "#2e9a52");
+    ctx.globalAlpha = 1;
+  });
+  button(SHOP_BACK, "돌아가기 (Esc)", "#e0563f");
+  text("숫자 1~4 키로도 살 수 있어요", W / 2, 494, 13, "#e8dcc4");
+}
+
+// ---------------------------------------------------------------- 루프
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.033, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
