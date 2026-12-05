@@ -93,7 +93,8 @@ function reset() {
   bullets = [];
   endReason = "";
 }
-const score = () => Math.floor(dist / 10) + coins * 25;
+const COIN_VALUE = 25;          // 길에 있는 동전 하나 = 25코인
+const score = () => Math.floor(dist / 10) + coins * COIN_VALUE;
 
 // ---------------------------------------------------------------- 입력
 function jump() {
@@ -422,7 +423,7 @@ function gameOver(reason = "caught") {
   sfx(330, 0.5, "sawtooth", 60);
   const s = score();
   if (s > best) { best = s; store.set("mansionRunBest", best); }
-  bank += coins; store.set("roadBank", bank);       // 이번 판에 주운 동전을 지갑에 저장
+  bank += coins * COIN_VALUE; store.set("roadBank", bank);       // 이번 판에 주운 동전(개당 25코인)을 지갑에 저장
 }
 
 // ---------------------------------------------------------------- 그리기: 배경 (밤 도로, 시차 스크롤)
@@ -877,7 +878,7 @@ function draw() {
     text(`${score()}`, W - 24, 56, 34, "#fff", "right");
     text(`최고 ${best}`, W - 24, 84, 16, "#ffd23f", "right");
     ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(34, 46, 10, 0, 7); ctx.fill();
-    text(`× ${coins}`, 52, 54, 22, "#fff", "left");
+    text(`${coins * COIN_VALUE}`, 52, 54, 22, "#fff", "left");
     text(`${Math.floor(dist / 100)} m`, 24, 84, 16, "#e8dcc4", "left");
     drawChaseMeter();
     if (lv("nitro")) {                          // 니트로 버튼 (X 키 또는 터치)
@@ -904,7 +905,7 @@ function draw() {
     panel(W / 2 - 260, 120, 520, 330);
     text(endReason === "caught" ? "🚨 경찰차에 잡혔어요!" : "앗, 부딪혔어요!", W / 2, 186, 36, "#ff8f6a");
     text(`점수 ${score()}`, W / 2, 238, 30, "#fff");
-    text(`${Math.floor(dist / 100)} m · 동전 +${coins}개 (지갑 ${bank}개)`, W / 2, 272, 18, "#e8dcc4");
+    text(`${Math.floor(dist / 100)} m · +${coins * COIN_VALUE}코인 (지갑 ${bank}코인)`, W / 2, 272, 18, "#e8dcc4");
     text(score() >= best && best > 0 ? "★ 새 최고 기록! ★" : `최고 기록 ${best}`, W / 2, 306, 20, "#ffd23f");
     ctx.globalAlpha = t > RESTART_LOCK ? 1 : 0.4;
     button(RETRY_BTN, "다시 하기", "#e0563f");
