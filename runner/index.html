@@ -80,6 +80,12 @@ const engineRecover = () => CHASE.RECOVER + lv("engine") * 5;
 const engineOpen = () => CHASE.OPEN_SPEED + lv("engine") * 8;
 const bumperHit = () => CHASE.HIT - lv("bumper") * 10;
 const magnetR = () => lv("magnet") ? 60 + lv("magnet") * 30 : 0;
+// 가속/감속(D/A)과 일시정지
+const FAST_MUL = 1.35, SLOW_MUL = 0.75, SLOW_MIN = 340, SLOW_CLOSE = 30, FAST_OPEN = 8;
+const held = { d: false, a: false };
+let throttle = 1, vNow = 380, paused = false;
+const PAUSE_BTN = { x: 960 / 2 + 146, y: 18, w: 40, h: 36 };
+function togglePause() { if (state !== "play") return; paused = !paused; held.d = held.a = false; }
 const NITRO_TIME = 2, NITRO_PUSH = 70, NITRO_MUL = 1.5;
 let nitroLeft = 0;
 
@@ -89,6 +95,7 @@ function reset() {
   spawnIn = 1.2; coinIn = 0.6;
   Object.assign(P, { y: GROUND, vy: 0, jumps: 0, roll: 0, rollCd: 0, hurt: 0, run: 0, onGround: true, dead: false, boost: 0 });
   nitroLeft = lv("nitro");
+  paused = false; throttle = 1; vNow = speed;
   Object.assign(cop, { gap: CHASE.START, shown: CHASE.START, run: 0, hop: 0, sirenIn: 0, shootIn: SHOOT.FIRST, aim: 0, high: false });
   bullets = [];
   endReason = "";
@@ -148,6 +155,10 @@ addEventListener("keydown", e => {
     else if (["Escape", "KeyB", "Enter", "Backspace"].includes(e.code)) { e.preventDefault(); closeShop(); }
     return;
   }
+  if ((e.code === "KeyP" || e.code === "Escape") && !e.repeat) { e.preventDefault(); return togglePause(); }
+  if (e.code === "KeyD" || e.code === "ArrowRight") { e.preventDefault(); held.d = true; return; }
+  if (e.code === "KeyA" || e.code === "ArrowLeft") { e.preventDefault(); held.a = true; return; }
+  if (paused) return;                       // 일시정지 중엔 다른 조작 막음
   if (["Space", "ArrowUp", "KeyW"].includes(e.code)) { e.preventDefault(); if (!e.repeat) jump(); }
   else if (["ArrowDown", "KeyS"].includes(e.code)) { e.preventDefault(); dive(); }
   else if (e.code === "KeyC") { e.preventDefault(); if (!e.repeat) roll(); }
@@ -155,6 +166,12 @@ addEventListener("keydown", e => {
   else if (e.code === "KeyB" && !e.repeat) openShop();
   else if ((e.code === "Enter" || e.code === "KeyR") && state !== "play" && !e.repeat) start();
 });
+addEventListener("keyup", e => {
+  if (e.code === "KeyD" || e.code === "ArrowRight") held.d = false;
+  if (e.code === "KeyA" || e.code === "ArrowLeft") held.a = false;
+});
+// 다른 창으로 가면 자동 일시정지
+addEventListener("blur", () => { held.d = held.a = false; if (state === "play" && !paused) paused = true; });
 cv.addEventListener("pointerdown", e => {
   e.preventDefault();
   const r = cv.getBoundingClientRect();
@@ -170,6 +187,7 @@ cv.addEventListener("pointerdown", e => {
     else if (inBtn(OVER_SHOP_BTN, x, y) && t > RESTART_LOCK) openShop();
     return;
   }
+  if (state === "play" && (paused || inBtn(PAUSE_BTN, x, y))) return togglePause();   // 일시정지 중엔 아무 데나 눌러 계속
   if (state === "title" && inBtn(TITLE_SHOP_BTN, x, y)) return openShop();
   if (state === "play" && nitroLeft > 0 && inBtn(NITRO_BTN, x, y)) return nitro();
   if (state === "play" && y > H * 0.55) roll(); else jump();
@@ -250,7 +268,11 @@ function update(dt) {
   if (state !== "play") { updateFx(dt); return; }
   speed = Math.min(900, speed + dt * 9);
   if (P.boost > 0) P.boost -= dt;
-  const v = speed * (P.boost > 0 ? NITRO_MUL : 1);    // 니트로 중엔 화면이 더 빨리 흐름
+  // D = 빠르게, A = 느리게 (느리게 가면 경찰차가 따라붙고, 빠르게 가면 멀어짐)
+  throttle = held.d && !held.a ? FAST_MUL : held.a && !held.d ? SLOW_MUL : 1;
+  let v = speed * throttle * (P.boost > 0 ? NITRO_MUL : 1);    // 니트로 중엔 화면이 더 빨리 흐름
+  if (throttle < 1) v = Math.max(SLOW_MIN, v);            // 너무 느리면 점프로 장애물을 못 넘으므로 하한
+  vNow = v;
   dist += v * dt;
 
   // 내 차
@@ -308,7 +330,7 @@ function update(dt) {
 // 도로 표지판: 차가 다가오면 고정 줄이 끊어져 떨어지고, 도로에 부딪히면 잔해가 됨
 const SIGN_FALL_G = 2400, SIGN_DEBRIS_H = 34;
 function updateSign(o, dt) {
-  if (!o.fall && o.x - P.x < speed * 0.95) {
+  if (!o.fall && o.x - P.x < vNow * 0.95) {
     o.fall = 1; o.vy = 0;
     sfx(140, 0.35, "sawtooth", 90);                      // 끼익
     for (let i = 0; i < 6; i++) particles.push({ x: o.x + o.w / 2 + (Math.random() - 0.5) * 40, y: 50, vx: (Math.random() - 0.5) * 60, vy: 0, life: 0.6, col: "#ffd36a" });
@@ -354,7 +376,7 @@ function updateShooting(dt, pb) {
       const arrive = SHOOT.AIM + Math.hypot(tg.x - g.x, tg.y - g.y) / SHOOT.BULLET_SPEED;
       const busy = obstacles.some(o => {
         if (o.broken) return false;
-        const tc = (o.x + o.w / 2 - P.x) / speed;      // 그 장애물이 내 차 위치에 오는 시간
+        const tc = (o.x + o.w / 2 - P.x) / vNow;      // 그 장애물이 내 차 위치에 오는 시간
         return tc > -0.4 && Math.abs(tc - arrive) < 0.9;
       });
       if (busy) cop.shootIn = 0.2;
@@ -392,6 +414,8 @@ function crash(o) {
 // 경찰차: 거리 회복, 화면에 보이는 거리는 부드럽게 따라감, 장애물 앞에서 점프해서 넘어감
 function updateCop(dt) {
   if (P.hurt <= 0) cop.gap = Math.min(CHASE.MAX, cop.gap + engineRecover() * dt);
+  if (throttle < 1) cop.gap -= SLOW_CLOSE * dt;                                   // 느리게 가면 경찰차가 다가옴
+  else if (throttle > 1 && P.hurt <= 0) cop.gap = Math.min(CHASE.MAX, cop.gap + FAST_OPEN * dt);
   // 실제 거리는 목표 거리를 천천히 따라감: 다가올 땐 최대 CLOSE_SPEED, 멀어질 땐 최대 OPEN_SPEED(엔진 업그레이드로 빨라짐, 니트로 중엔 2배)
   const diff = cop.gap - cop.shown;
   const open = engineOpen() * (P.boost > 0 ? 2 : 1);
@@ -881,6 +905,16 @@ function draw() {
     text(`${coins * COIN_VALUE}`, 52, 54, 22, "#fff", "left");
     text(`${Math.floor(dist / 100)} m`, 24, 84, 16, "#e8dcc4", "left");
     drawChaseMeter();
+    // 일시정지 버튼
+    { const b = PAUSE_BTN; ctx.fillStyle = "rgba(30,34,52,.85)"; rr(b.x, b.y, b.w, b.h, 8); ctx.fill(); ctx.strokeStyle = "#e8dcc4"; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = "#fff"; ctx.fillRect(b.x + 13, b.y + 10, 5, 16); ctx.fillRect(b.x + 23, b.y + 10, 5, 16); }
+    if (throttle !== 1 && !paused) text(throttle > 1 ? "▶▶ 빠르게" : "◀ 느리게 (경찰 접근!)", W / 2, 82, 16, throttle > 1 ? "#7fd4ff" : "#ff8f6a");
+    if (paused) {
+      ctx.fillStyle = "rgba(0,0,0,.5)"; ctx.fillRect(0, 0, W, H);
+      panel(W / 2 - 200, 180, 400, 160);
+      text("일시정지", W / 2, 250, 40, "#ffd23f");
+      text("P · Esc 또는 화면을 눌러 계속", W / 2, 296, 18, "#e8dcc4");
+    }
     if (lv("nitro")) {                          // 니트로 버튼 (X 키 또는 터치)
       const b = NITRO_BTN, on = nitroLeft > 0 && P.boost <= 0;
       ctx.globalAlpha = on || P.boost > 0 ? 1 : 0.35;
@@ -894,11 +928,12 @@ function draw() {
     panel(W / 2 - 280, 90, 560, 320);
     text("한밤의 도로 추격전", W / 2, 160, 44, "#ffd23f");
     text("경찰차를 따돌리고 끝까지 달려라!", W / 2, 198, 20, "#f6efe2");
-    text("점프  Space · ↑ · W   (공중에서 한 번 더)", W / 2, 248, 18, "#fff");
-    text("공중제비  C      빠른 착지  ↓ · S", W / 2, 278, 18, "#fff");
-    text("터치: 위쪽 = 점프 · 아래쪽 = 공중제비", W / 2, 308, 16, "#e8dcc4");
-    text("🚨 부딪히거나 총에 맞으면 경찰차가 따라붙어요", W / 2, 336, 16, "#8fb4ff");
-    if (Math.floor(t * 2) % 2 === 0) text("눌러서 시작", W / 2, 384, 26, "#ff8f6a");
+    text("점프  Space · ↑ · W   (공중에서 한 번 더)", W / 2, 244, 18, "#fff");
+    text("공중제비  C      빠른 착지  ↓ · S", W / 2, 270, 18, "#fff");
+    text("빠르게  D      느리게  A      일시정지  P · Esc", W / 2, 296, 18, "#fff");
+    text("터치: 위쪽 = 점프 · 아래쪽 = 공중제비", W / 2, 322, 16, "#e8dcc4");
+    text("🚨 부딪히거나 총에 맞으면 경찰차가 따라붙어요", W / 2, 348, 16, "#8fb4ff");
+    if (Math.floor(t * 2) % 2 === 0) text("눌러서 시작", W / 2, 390, 26, "#ff8f6a");
     button(TITLE_SHOP_BTN, "🛒 상점 (B)", "#2f6fd6");
     drawBank(W - 24, 40);
   } else if (state === "over") {
@@ -954,7 +989,7 @@ let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.033, (now - last) / 1000);
   last = now;
-  update(dt);
+  if (!paused) update(dt);
   draw();
   requestAnimationFrame(loop);
 }
