@@ -110,17 +110,39 @@ function updateMate(dt) {
   const c = copCenter(), box = { x: c.x - 58, y: c.y - 34, w: 116, h: 66 };
   for (const b of mateShots) {
     b.x += b.vx * dt; b.y += b.vy * dt;
-    if (!b.done && hit({ x: b.x - 6, y: b.y - 3, w: 12, h: 6 }, box)) {
+    if (b.done) continue;
+    const bb = { x: b.x - 6, y: b.y - 3, w: 12, h: 6 };
+    // 기름통(드럼통)에 맞으면 폭발
+    const drum = obstacles.find(o => o.k === "drums" && !o.gone && hit(bb, obstacleBox(o)));
+    if (drum) { b.done = true; explodeDrum(drum); continue; }
+    if (hit(bb, box)) {
       b.done = true;
       cop.gap = Math.min(CHASE.MAX, cop.gap + MATE.PUSH);
       const broke = cop.aim > 0;
       cop.aim = 0; cop.shootIn = Math.max(cop.shootIn, MATE.STUN);       // 조준 중이었다면 사격 취소
       burst(b.x, b.y, "#ffe08a", 12, 220);
-      popups.push({ x: c.x, y: c.y - 60, txt: broke ? "사격 저지!" : "명중!", life: 0.8 });
-      if (broke) sfx(700, 0.08, "square", 1100);
+      if (broke) { popups.push({ x: c.x, y: c.y - 60, txt: "사격 저지!", life: 0.8 }); sfx(700, 0.08, "square", 1100); }
     }
   }
   mateShots = mateShots.filter(b => !b.done && b.x > -60 && b.y > -40 && b.y < H + 40);
+  if (obstacles.some(o => o.gone)) obstacles = obstacles.filter(o => !o.gone);
+}
+// 기름통 폭발: 통이 사라지고, 폭발 범위 안에 경찰차가 있으면 크게 밀려나고 한동안 못 쏨
+const BOOM = { R: 170, PUSH: 90, STUN: 2.2, LIFE: 0.7 };
+let booms = [];
+function explodeDrum(o) {
+  o.gone = true;
+  const x = o.x + o.w / 2, y = o.y + o.h / 2;
+  booms.push({ x, y, life: BOOM.LIFE });
+  burst(x, y, "#ff6a2a", 26, 380); burst(x, y, "#ffd23f", 18, 260); burst(x, y - 20, "rgba(90,90,100,.8)", 12, 140);
+  shake = Math.max(shake, 12); flash = Math.max(flash, 0.25);
+  sfx(90, 0.6, "sawtooth", 30); sfx(60, 0.5, "square", 25);
+  const c = copCenter();
+  if (Math.abs(c.x - x) < BOOM.R) {
+    cop.gap = Math.min(CHASE.MAX, cop.gap + BOOM.PUSH);
+    cop.aim = 0; cop.shootIn = Math.max(cop.shootIn, BOOM.STUN);
+    popups.push({ x: Math.max(90, c.x), y: c.y - 70, txt: "경찰차 휘청!", life: 1.1 });   // 화면 왼쪽 끝에 잘리지 않게
+  } else popups.push({ x, y: y - 60, txt: "펑!", life: 0.8 });
 }
 const NITRO_TIME = 2, NITRO_PUSH = 70, NITRO_MUL = 1.5;
 let nitroLeft = 0;
@@ -132,7 +154,7 @@ function reset() {
   Object.assign(P, { y: GROUND, vy: 0, jumps: 0, roll: 0, rollCd: 0, hurt: 0, run: 0, onGround: true, dead: false, boost: 0 });
   nitroLeft = lv("nitro");
   paused = false; throttle = 1; vNow = speed; held.f = false;
-  Object.assign(mate, { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 }); mateShots = [];
+  Object.assign(mate, { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 }); mateShots = []; booms = [];
   Object.assign(cop, { gap: CHASE.START, shown: CHASE.START, run: 0, hop: 0, sirenIn: 0, shootIn: SHOOT.FIRST, aim: 0, high: false });
   bullets = [];
   endReason = "";
@@ -479,6 +501,8 @@ function updateCop(dt) {
 function updateFx(dt) {
   for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 600 * dt; p.life -= dt; }
   particles = particles.filter(p => p.life > 0);
+  for (const e of booms) e.life -= dt;
+  booms = booms.filter(e => e.life > 0);
   for (const p of popups) { p.y -= 50 * dt; p.life -= dt; }
   popups = popups.filter(p => p.life > 0);
   shake = Math.max(0, shake - dt * 30); flash = Math.max(0, flash - dt * 3);
@@ -813,6 +837,15 @@ function drawCop() {
 
 // 동료의 총알 (어둠 위에 빛나게)
 function drawMateShots() {
+  for (const e of booms) {                 // 폭발 불덩이 (어둠 위에 밝게)
+    const k = 1 - e.life / BOOM.LIFE, r = 40 + k * 110;
+    const g = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, r);
+    g.addColorStop(0, `rgba(255,250,210,${0.95 * (1 - k)})`);
+    g.addColorStop(0.35, `rgba(255,170,60,${0.85 * (1 - k)})`);
+    g.addColorStop(0.7, `rgba(220,60,30,${0.5 * (1 - k)})`);
+    g.addColorStop(1, "rgba(80,20,10,0)");
+    ctx.fillStyle = g; ctx.fillRect(e.x - r, e.y - r, r * 2, r * 2);
+  }
   if (mate.flash > 0) {
     const g = mateGun();
     const fg = ctx.createRadialGradient(g.x - 6, g.y, 0, g.x - 6, g.y, 28);
