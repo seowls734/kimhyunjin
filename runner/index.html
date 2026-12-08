@@ -86,6 +86,41 @@ const held = { d: false, a: false };
 let throttle = 1, vNow = 380, paused = false;
 const PAUSE_BTN = { x: 960 / 2 + 146, y: 18, w: 40, h: 36 };
 function togglePause() { if (state !== "play") return; paused = !paused; held.d = held.a = false; }
+// 뒷자리 동료: F를 누르면 뒤창으로 몸을 내밀어 경찰차를 쏨. 맞으면 경찰차가 밀려나고 조준이 끊김
+// 탄창 MAG발, RELOAD초마다 1발씩 다시 채워짐
+const MATE = { MAG: 6, RELOAD: 4, COOLDOWN: 0.6, SPEED: 1100, PUSH: 35, STUN: 1.2 };
+const mate = { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 };
+let mateShots = [];
+const MATE_BTN = { x: 960 - 250, y: 440, w: 110, h: 70 };
+function mateGun() { return { x: P.x - 64, y: P.y - 52 }; }
+function copCenter() { return { x: P.x - cop.shown, y: GROUND - cop.hop - 38 }; }
+function mateFire() {
+  if (state !== "play" || paused || mate.ammo <= 0 || mate.cd > 0) return;
+  mate.ammo--; mate.cd = MATE.COOLDOWN; mate.flash = 0.08; mate.pose = 0.5;
+  const g = mateGun(), c = copCenter(), d = Math.hypot(c.x - g.x, c.y - g.y) || 1;
+  mateShots.push({ x: g.x, y: g.y, vx: (c.x - g.x) / d * MATE.SPEED, vy: (c.y - g.y) / d * MATE.SPEED });
+  sfx(1200, 0.05, "square", 300); sfx(220, 0.12, "sawtooth", 70);
+}
+function updateMate(dt) {
+  if (mate.cd > 0) mate.cd -= dt;
+  if (mate.flash > 0) mate.flash -= dt;
+  if (mate.pose > 0) mate.pose -= dt;
+  if (mate.ammo < MATE.MAG) { mate.reload += dt; if (mate.reload >= MATE.RELOAD) { mate.reload = 0; mate.ammo++; } } else mate.reload = 0;
+  const c = copCenter(), box = { x: c.x - 58, y: c.y - 34, w: 116, h: 66 };
+  for (const b of mateShots) {
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (!b.done && hit({ x: b.x - 6, y: b.y - 3, w: 12, h: 6 }, box)) {
+      b.done = true;
+      cop.gap = Math.min(CHASE.MAX, cop.gap + MATE.PUSH);
+      const broke = cop.aim > 0;
+      cop.aim = 0; cop.shootIn = Math.max(cop.shootIn, MATE.STUN);       // 조준 중이었다면 사격 취소
+      burst(b.x, b.y, "#ffe08a", 12, 220);
+      popups.push({ x: c.x, y: c.y - 60, txt: broke ? "사격 저지!" : "명중!", life: 0.8 });
+      sfx(700, 0.08, "square", 1100);
+    }
+  }
+  mateShots = mateShots.filter(b => !b.done && b.x > -60 && b.y > -40 && b.y < H + 40);
+}
 const NITRO_TIME = 2, NITRO_PUSH = 70, NITRO_MUL = 1.5;
 let nitroLeft = 0;
 
@@ -96,6 +131,7 @@ function reset() {
   Object.assign(P, { y: GROUND, vy: 0, jumps: 0, roll: 0, rollCd: 0, hurt: 0, run: 0, onGround: true, dead: false, boost: 0 });
   nitroLeft = lv("nitro");
   paused = false; throttle = 1; vNow = speed;
+  Object.assign(mate, { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 }); mateShots = [];
   Object.assign(cop, { gap: CHASE.START, shown: CHASE.START, run: 0, hop: 0, sirenIn: 0, shootIn: SHOOT.FIRST, aim: 0, high: false });
   bullets = [];
   endReason = "";
@@ -163,6 +199,7 @@ addEventListener("keydown", e => {
   else if (["ArrowDown", "KeyS"].includes(e.code)) { e.preventDefault(); dive(); }
   else if (e.code === "KeyC") { e.preventDefault(); if (!e.repeat) roll(); }
   else if (e.code === "KeyX") { e.preventDefault(); if (!e.repeat) nitro(); }
+  else if (e.code === "KeyF") { e.preventDefault(); if (!e.repeat) mateFire(); }
   else if (e.code === "KeyB" && !e.repeat) openShop();
   else if ((e.code === "Enter" || e.code === "KeyR") && state !== "play" && !e.repeat) start();
 });
@@ -190,6 +227,7 @@ cv.addEventListener("pointerdown", e => {
   if (state === "play" && (paused || inBtn(PAUSE_BTN, x, y))) return togglePause();   // 일시정지 중엔 아무 데나 눌러 계속
   if (state === "title" && inBtn(TITLE_SHOP_BTN, x, y)) return openShop();
   if (state === "play" && nitroLeft > 0 && inBtn(NITRO_BTN, x, y)) return nitro();
+  if (state === "play" && inBtn(MATE_BTN, x, y)) return mateFire();
   if (state === "play" && y > H * 0.55) roll(); else jump();
 });
 
@@ -302,6 +340,7 @@ function update(dt) {
   }
   updateCop(dt);
   updateShooting(dt, pb);
+  updateMate(dt);
   if (cop.shown <= CHASE.CATCH) return gameOver("caught");      // 경찰차가 실제로 따라붙어야 잡힘
   obstacles = obstacles.filter(o => o.x > -200);
 
@@ -654,6 +693,21 @@ function drawPlayer() {
       ctx.fillStyle = "#7d5733"; rr(5, -68, 11, 7, 3); ctx.fill();                                   // 모자
       ctx.fillStyle = "#e0563f"; ctx.fillRect(4, -48, 12, 3);                                       // 옷
       ctx.strokeStyle = "#2a2d34"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(24, -50, 5, 0, 7); ctx.stroke();   // 핸들
+      // 뒷자리 동료: 뒤를 보고 앉아 있음 (초록 두건 + 선글라스)
+      const out = mate.pose > 0 ? -4 : 0;                 // 쏠 때 몸을 뒤로 살짝 내밂
+      ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(-15 + out, -54, 7, 0, 7); ctx.fill();
+      ctx.fillStyle = "#1d1b2a"; ctx.fillRect(-22 + out, -57, 8, 3);                                 // 선글라스(뒤쪽을 봄)
+      ctx.fillStyle = "#3f9a5a"; rr(-23 + out, -63, 16, 6, 3); ctx.fill(); ctx.fillRect(-9 + out, -62, 5, 3);   // 두건과 매듭
+      ctx.fillStyle = "#3a6ea8"; ctx.fillRect(-21 + out, -48, 12, 3);                               // 옷
+      if (mate.pose > 0 && !P.dead) {                     // 뒤창 밖으로 팔을 내밀어 경찰차를 겨눔
+        const g = mateGun(), c = copCenter();
+        const ang = Math.atan2(c.y - g.y, c.x - g.x) - tilt;
+        ctx.save(); ctx.translate(-24 + out, -52); ctx.rotate(ang);
+        ctx.fillStyle = "#3a6ea8"; rr(0, -4, 24, 8, 4); ctx.fill();
+        ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(24, 0, 4.5, 0, 7); ctx.fill();
+        ctx.fillStyle = "#2a2d34"; ctx.fillRect(24, -4, 15, 5); ctx.fillRect(24, 0, 5, 7);          // 권총
+        ctx.restore();
+      }
     },
   });
   if (P.dead) {   // 연기
@@ -717,6 +771,23 @@ function drawCop() {
   cop.lamp = { x: (m.a * 58 + m.c * -36 + m.e) / SX - shakeX, y: (m.b * 58 + m.d * -36 + m.f) / SY - shakeY, ang: tilt + 0.03 };
   cop.siren = { x: (m.c * -74 + m.e) / SX - shakeX, y: (m.d * -74 + m.f) / SY - shakeY, red };
   ctx.restore();
+}
+
+// 동료의 총알 (어둠 위에 빛나게)
+function drawMateShots() {
+  if (mate.flash > 0) {
+    const g = mateGun();
+    const fg = ctx.createRadialGradient(g.x - 6, g.y, 0, g.x - 6, g.y, 28);
+    fg.addColorStop(0, "rgba(255,240,180,.95)"); fg.addColorStop(1, "rgba(255,160,60,0)");
+    ctx.fillStyle = fg; ctx.fillRect(g.x - 40, g.y - 30, 60, 60);
+  }
+  for (const b of mateShots) {
+    const sp = Math.hypot(b.vx, b.vy), dx = b.vx / sp, dy = b.vy / sp;
+    const grad = ctx.createLinearGradient(b.x - dx * 46, b.y - dy * 46, b.x, b.y);
+    grad.addColorStop(0, "rgba(140,255,170,0)"); grad.addColorStop(1, "rgba(200,255,210,.95)");
+    ctx.strokeStyle = grad; ctx.lineWidth = 3; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(b.x - dx * 46, b.y - dy * 46); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
 }
 
 // ---------------------------------------------------------------- 그리기: 기타
@@ -888,6 +959,7 @@ function draw() {
   drawDarkness();
   drawEmissive();
   drawShots();
+  drawMateShots();
   for (const p of popups) { ctx.globalAlpha = Math.min(1, p.life * 2); text(p.txt, p.x, p.y, 20, "#ffd23f"); }
   ctx.globalAlpha = 1;
   ctx.restore();
@@ -915,6 +987,16 @@ function draw() {
       text("일시정지", W / 2, 250, 40, "#ffd23f");
       text("P · Esc 또는 화면을 눌러 계속", W / 2, 296, 18, "#e8dcc4");
     }
+    {                                            // 동료 사격 버튼 (F 키 또는 터치)
+      const b = MATE_BTN, on = mate.ammo > 0 && mate.cd <= 0;
+      ctx.globalAlpha = on ? 1 : 0.4;
+      ctx.fillStyle = "rgba(30,34,52,.85)"; rr(b.x, b.y, b.w, b.h, 14); ctx.fill();
+      ctx.strokeStyle = "#8affa8"; ctx.lineWidth = 2; ctx.stroke();
+      text(`🔫 ×${mate.ammo}`, b.x + b.w / 2, b.y + 34, 22, "#fff");
+      if (mate.ammo < MATE.MAG) { ctx.fillStyle = "#8affa8"; ctx.fillRect(b.x + 12, b.y + b.h - 8, (b.w - 24) * mate.reload / MATE.RELOAD, 3); }
+      text("동료 사격 F", b.x + b.w / 2, b.y + 56, 13, "#d4ffe0");
+      ctx.globalAlpha = 1;
+    }
     if (lv("nitro")) {                          // 니트로 버튼 (X 키 또는 터치)
       const b = NITRO_BTN, on = nitroLeft > 0 && P.boost <= 0;
       ctx.globalAlpha = on || P.boost > 0 ? 1 : 0.35;
@@ -930,7 +1012,7 @@ function draw() {
     text("경찰차를 따돌리고 끝까지 달려라!", W / 2, 198, 20, "#f6efe2");
     text("점프  Space · ↑ · W   (공중에서 한 번 더)", W / 2, 244, 18, "#fff");
     text("공중제비  C      빠른 착지  ↓ · S", W / 2, 270, 18, "#fff");
-    text("빠르게  D      느리게  A      일시정지  P · Esc", W / 2, 296, 18, "#fff");
+    text("빠르게 D   느리게 A   동료 사격 F   일시정지 P", W / 2, 296, 18, "#fff");
     text("터치: 위쪽 = 점프 · 아래쪽 = 공중제비", W / 2, 322, 16, "#e8dcc4");
     text("🚨 부딪히거나 총에 맞으면 경찰차가 따라붙어요", W / 2, 348, 16, "#8fb4ff");
     if (Math.floor(t * 2) % 2 === 0) text("눌러서 시작", W / 2, 390, 26, "#ff8f6a");
