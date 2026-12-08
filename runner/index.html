@@ -87,7 +87,7 @@ let throttle = 1, vNow = 380, paused = false;
 const PAUSE_BTN = { x: 960 / 2 + 146, y: 18, w: 40, h: 36 };
 function togglePause() { if (state !== "play") return; paused = !paused; held.d = held.a = false; }
 // 뒷자리 동료: F를 누르면 뒤창으로 몸을 내밀어 경찰차를 쏨. 맞으면 경찰차가 밀려나고 조준이 끊김
-// 탄창 MAG발, RELOAD초마다 1발씩 다시 채워짐
+// 총알은 무한, 연사 간격만 COOLDOWN초
 const MATE = { MAG: 6, RELOAD: 4, COOLDOWN: 0.6, SPEED: 1100, PUSH: 35, STUN: 1.2 };
 const mate = { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 };
 let mateShots = [];
@@ -95,8 +95,8 @@ const MATE_BTN = { x: 960 - 250, y: 440, w: 110, h: 70 };
 function mateGun() { return { x: P.x - 76, y: P.y - 62 }; }   // 짐칸 동료의 총구
 function copCenter() { return { x: P.x - cop.shown, y: GROUND - cop.hop - 38 }; }
 function mateFire() {
-  if (state !== "play" || paused || mate.ammo <= 0 || mate.cd > 0) return;
-  mate.ammo--; mate.cd = MATE.COOLDOWN; mate.flash = 0.08; mate.pose = 0.5;
+  if (state !== "play" || paused || mate.cd > 0) return;
+  mate.cd = MATE.COOLDOWN; mate.flash = 0.08; mate.pose = 0.5;
   const g = mateGun(), c = copCenter(), d = Math.hypot(c.x - g.x, c.y - g.y) || 1;
   mateShots.push({ x: g.x, y: g.y, vx: (c.x - g.x) / d * MATE.SPEED, vy: (c.y - g.y) / d * MATE.SPEED });
   sfx(1200, 0.05, "square", 300); sfx(220, 0.12, "sawtooth", 70);
@@ -1022,11 +1022,11 @@ function draw() {
       text("P · Esc 또는 화면을 눌러 계속", W / 2, 296, 18, "#e8dcc4");
     }
     {                                            // 동료 사격 버튼 (F 키 또는 터치)
-      const b = MATE_BTN, on = mate.ammo > 0 && mate.cd <= 0;
+      const b = MATE_BTN, on = mate.cd <= 0;
       ctx.globalAlpha = on ? 1 : 0.4;
       ctx.fillStyle = "rgba(30,34,52,.85)"; rr(b.x, b.y, b.w, b.h, 14); ctx.fill();
       ctx.strokeStyle = "#8affa8"; ctx.lineWidth = 2; ctx.stroke();
-      text(`🔫 ×${mate.ammo}`, b.x + b.w / 2, b.y + 34, 22, "#fff");
+      text("🔫 ∞", b.x + b.w / 2, b.y + 34, 22, "#fff");
       if (mate.ammo < MATE.MAG) { ctx.fillStyle = "#8affa8"; ctx.fillRect(b.x + 12, b.y + b.h - 8, (b.w - 24) * mate.reload / MATE.RELOAD, 3); }
       text("동료 사격 F", b.x + b.w / 2, b.y + 56, 13, "#d4ffe0");
       ctx.globalAlpha = 1;
