@@ -92,7 +92,7 @@ const MATE = { MAG: 6, RELOAD: 4, COOLDOWN: 0.6, SPEED: 1100, PUSH: 35, STUN: 1.
 const mate = { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 };
 let mateShots = [];
 const MATE_BTN = { x: 960 - 250, y: 440, w: 110, h: 70 };
-function mateGun() { return { x: P.x - 64, y: P.y - 52 }; }
+function mateGun() { return { x: P.x - 76, y: P.y - 62 }; }   // 짐칸 동료의 총구
 function copCenter() { return { x: P.x - cop.shown, y: GROUND - cop.hop - 38 }; }
 function mateFire() {
   if (state !== "play" || paused || mate.ammo <= 0 || mate.cd > 0) return;
@@ -670,7 +670,66 @@ function drawCarBody(o) {
   ctx.fillStyle = "#c9ced8"; ctx.fillRect(52, -22, 8, 5); ctx.fillRect(-60, -22, 8, 5);   // 범퍼
 }
 
-// 내 차: 빨간 스포츠카, 창문 안에 모자 쓴 주인공
+// 내 차: 작은 빨간 픽업트럭. 앞 운전석에 모자 쓴 주인공, 뒤 짐칸에 총 든 동료
+function drawTruck(tilt) {
+  const body = "#d8323f", dark = "#8e1a24", roof = "#c22a36";
+  const spin = state === "title" ? t * 8 : P.run * 1.2;
+  const wheel = (wx) => {
+    ctx.save(); ctx.translate(wx, -14); ctx.rotate(spin);
+    ctx.fillStyle = "#121318"; ctx.beginPath(); ctx.arc(0, 0, 14, 0, 7); ctx.fill();
+    ctx.fillStyle = "#8a909e"; ctx.beginPath(); ctx.arc(0, 0, 7, 0, 7); ctx.fill();
+    ctx.fillStyle = "#3a3d46"; ctx.fillRect(-1.5, -7, 3, 14); ctx.fillRect(-7, -1.5, 14, 3);
+    ctx.restore();
+  };
+  // 짐칸에 앉은 동료 (짐칸 벽 뒤에 가려지도록 먼저 그림). 뒤를 보고 앉음: 초록 두건 + 선글라스
+  const out = mate.pose > 0 ? -4 : 0;                     // 쏠 때 몸을 뒤로 살짝 내밂
+  ctx.fillStyle = "#3a6ea8"; rr(-40 + out, -64, 16, 14, 4); ctx.fill();                          // 몸
+  ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(-32 + out, -71, 7, 0, 7); ctx.fill();      // 얼굴
+  ctx.fillStyle = "#1d1b2a"; ctx.fillRect(-39 + out, -74, 8, 3);                                 // 선글라스(뒤쪽을 봄)
+  ctx.fillStyle = "#3f9a5a"; rr(-40 + out, -80, 16, 6, 3); ctx.fill(); ctx.fillRect(-26 + out, -79, 5, 3);   // 두건과 매듭
+  // 아래 차체
+  ctx.fillStyle = body; rr(-58, -42, 116, 26, 6); ctx.fill();
+  ctx.fillStyle = dark; ctx.fillRect(-58, -24, 116, 6);
+  // 짐칸 옆벽 + 윗 테두리 + 뒷문 선
+  ctx.fillStyle = body; rr(-58, -56, 52, 16, 3); ctx.fill();
+  ctx.fillStyle = dark; ctx.fillRect(-58, -57, 52, 3); ctx.fillRect(-54, -52, 2, 10);
+  // 운전석(캡): 각진 지붕 + 짧은 보닛
+  ctx.fillStyle = roof;
+  ctx.beginPath(); ctx.moveTo(-6, -42); ctx.lineTo(-6, -74); ctx.lineTo(20, -74); ctx.lineTo(32, -52);
+  ctx.lineTo(56, -49); ctx.quadraticCurveTo(59, -47, 58, -42); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#9fc3e8";
+  ctx.beginPath(); ctx.moveTo(-1, -54); ctx.lineTo(-1, -69); ctx.lineTo(17, -69); ctx.lineTo(27, -54); ctx.fill();
+  // 운전자
+  ctx.save(); ctx.translate(0, -7);
+  ctx.fillStyle = "#f3c9a0"; ctx.beginPath(); ctx.arc(10, -54, 7, 0, 7); ctx.fill();          // 얼굴
+  ctx.fillStyle = "#1d1b2a"; ctx.beginPath(); ctx.arc(14, -55, 1.6, 0, 7); ctx.fill();
+  ctx.fillStyle = "#6b4a2a"; ctx.fillRect(2, -62, 17, 3);                                       // 모자 챙
+  ctx.fillStyle = "#7d5733"; rr(5, -68, 11, 7, 3); ctx.fill();                                   // 모자
+  ctx.fillStyle = "#e0563f"; ctx.fillRect(4, -48, 12, 3);                                       // 옷
+  ctx.strokeStyle = "#2a2d34"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(22, -50, 5, 0, 7); ctx.stroke();   // 핸들
+  ctx.restore();
+  ctx.fillStyle = "rgba(255,255,255,.25)";                                                       // 유리 반사
+  ctx.beginPath(); ctx.moveTo(8, -56); ctx.lineTo(13, -67); ctx.lineTo(16, -67); ctx.lineTo(11, -56); ctx.fill();
+  // 바퀴 아치 + 바퀴
+  ctx.fillStyle = "#121318";
+  for (const wx of [-34, 34]) { ctx.beginPath(); ctx.arc(wx, -16, 17, Math.PI, 0); ctx.fill(); }
+  wheel(-34); wheel(34);
+  // 문 손잡이, 그릴, 전조등, 후미등, 범퍼
+  ctx.fillStyle = dark; ctx.fillRect(4, -46, 9, 3); rr(53, -40, 5, 12, 2); ctx.fill();
+  ctx.fillStyle = "#fff6cc"; rr(50, -47, 9, 7, 3); ctx.fill();
+  ctx.fillStyle = "#ff2b3a"; rr(-59, -54, 5, 10, 2); ctx.fill();
+  ctx.fillStyle = "#c9ced8"; ctx.fillRect(52, -22, 8, 5); ctx.fillRect(-60, -22, 8, 5);
+  // 동료가 쏠 때: 짐칸 위로 팔을 뻗어 경찰차를 겨눔
+  if (mate.pose > 0 && !P.dead) {
+    const g = mateGun(), c = copCenter();
+    const ang = Math.atan2(c.y - g.y, c.x - g.x) - tilt;
+    ctx.save(); ctx.translate(-38 + out, -62); ctx.rotate(ang);
+    ctx.fillStyle = "#3a6ea8"; rr(0, -4, 24, 8, 4); ctx.fill();
+    ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(24, 0, 4.5, 0, 7); ctx.fill();
+    ctx.fillStyle = "#2a2d34"; ctx.fillRect(24, -4, 15, 5); ctx.fillRect(24, 0, 5, 7);          // 권총
+    ctx.restore();
+  }
+}
 function drawPlayer() {
   ctx.save();
   if (P.hurt > 0 && !P.dead && Math.floor(t * 14) % 2 === 0) ctx.globalAlpha = 0.45;   // 부딪힌 뒤 무적 시간: 깜빡임
@@ -684,41 +743,16 @@ function drawPlayer() {
   else if (!P.onGround) tilt = Math.max(-0.18, Math.min(0.18, P.vy / 4000));
   else if (P.dead) tilt = 0.05;
   ctx.translate(0, -30); ctx.rotate(tilt); ctx.translate(0, 30 + (P.onGround && !P.dead ? Math.sin(P.run * 3) * 0.8 : 0));
-  drawCarBody({
-    body: "#d8323f", dark: "#8e1a24", roof: "#c22a36", wheel: state === "title" ? t * 8 : P.run * 1.2,
-    driver() {
-      ctx.fillStyle = "#f3c9a0"; ctx.beginPath(); ctx.arc(10, -54, 7, 0, 7); ctx.fill();          // 얼굴
-      ctx.fillStyle = "#1d1b2a"; ctx.beginPath(); ctx.arc(14, -55, 1.6, 0, 7); ctx.fill();
-      ctx.fillStyle = "#6b4a2a"; ctx.fillRect(2, -62, 17, 3);                                       // 모자 챙
-      ctx.fillStyle = "#7d5733"; rr(5, -68, 11, 7, 3); ctx.fill();                                   // 모자
-      ctx.fillStyle = "#e0563f"; ctx.fillRect(4, -48, 12, 3);                                       // 옷
-      ctx.strokeStyle = "#2a2d34"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(24, -50, 5, 0, 7); ctx.stroke();   // 핸들
-      // 뒷자리 동료: 뒤를 보고 앉아 있음 (초록 두건 + 선글라스)
-      const out = mate.pose > 0 ? -4 : 0;                 // 쏠 때 몸을 뒤로 살짝 내밂
-      ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(-15 + out, -54, 7, 0, 7); ctx.fill();
-      ctx.fillStyle = "#1d1b2a"; ctx.fillRect(-22 + out, -57, 8, 3);                                 // 선글라스(뒤쪽을 봄)
-      ctx.fillStyle = "#3f9a5a"; rr(-23 + out, -63, 16, 6, 3); ctx.fill(); ctx.fillRect(-9 + out, -62, 5, 3);   // 두건과 매듭
-      ctx.fillStyle = "#3a6ea8"; ctx.fillRect(-21 + out, -48, 12, 3);                               // 옷
-      if (mate.pose > 0 && !P.dead) {                     // 뒤창 밖으로 팔을 내밀어 경찰차를 겨눔
-        const g = mateGun(), c = copCenter();
-        const ang = Math.atan2(c.y - g.y, c.x - g.x) - tilt;
-        ctx.save(); ctx.translate(-24 + out, -52); ctx.rotate(ang);
-        ctx.fillStyle = "#3a6ea8"; rr(0, -4, 24, 8, 4); ctx.fill();
-        ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(24, 0, 4.5, 0, 7); ctx.fill();
-        ctx.fillStyle = "#2a2d34"; ctx.fillRect(24, -4, 15, 5); ctx.fillRect(24, 0, 5, 7);          // 권총
-        ctx.restore();
-      }
-    },
-  });
+  drawTruck(tilt);
   if (P.dead) {   // 연기
     ctx.fillStyle = "rgba(120,120,130,.5)";
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(40 + i * 8, -60 - i * 14 - (t * 30) % 14, 8 + i * 3, 0, 7); ctx.fill(); }
   }
   // 전조등 위치·방향을 게임 좌표로 저장 (해상도 배율·화면 흔들림 제외, 구르는 중에도 빛은 앞으로)
   const m = ctx.getTransform();
-  const lx = (m.a * 58 + m.c * -36 + m.e) / SX - shakeX, ly = (m.b * 58 + m.d * -36 + m.f) / SY - shakeY;
+  const lx = (m.a * 58 + m.c * -43 + m.e) / SX - shakeX, ly = (m.b * 58 + m.d * -43 + m.f) / SY - shakeY;
   P.lamp = P.roll > 0 && !P.dead
-    ? { x: P.x + 58, y: P.y - 36, ang: 0.07 }
+    ? { x: P.x + 58, y: P.y - 43, ang: 0.07 }
     : { x: lx, y: ly, ang: tilt + 0.07 };
   ctx.restore();
 }
