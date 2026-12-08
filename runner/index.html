@@ -82,13 +82,14 @@ const bumperHit = () => CHASE.HIT - lv("bumper") * 10;
 const magnetR = () => lv("magnet") ? 60 + lv("magnet") * 30 : 0;
 // 가속/감속(D/A)과 일시정지
 const FAST_MUL = 1.35, SLOW_MUL = 0.75, SLOW_MIN = 340, SLOW_CLOSE = 30, FAST_OPEN = 8;
-const held = { d: false, a: false };
+const held = { d: false, a: false, f: false };
 let throttle = 1, vNow = 380, paused = false;
 const PAUSE_BTN = { x: 960 / 2 + 146, y: 18, w: 40, h: 36 };
-function togglePause() { if (state !== "play") return; paused = !paused; held.d = held.a = false; }
+function togglePause() { if (state !== "play") return; paused = !paused; held.d = held.a = held.f = false; }
 // 뒷자리 동료: F를 누르면 뒤창으로 몸을 내밀어 경찰차를 쏨. 맞으면 경찰차가 밀려나고 조준이 끊김
 // 총알은 무한, 연사 간격만 COOLDOWN초
-const MATE = { MAG: 6, RELOAD: 4, COOLDOWN: 0.6, SPEED: 1100, PUSH: 35, STUN: 1.2 };
+// 연발: F를 누르고 있으면 COOLDOWN마다 계속 발사. 연발이라 한 발 효과(PUSH)는 작게
+const MATE = { MAG: 6, RELOAD: 4, COOLDOWN: 0.12, SPEED: 1100, PUSH: 7, STUN: 0.8 };
 const mate = { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 };
 let mateShots = [];
 const MATE_BTN = { x: 960 - 250, y: 440, w: 110, h: 70 };
@@ -99,7 +100,7 @@ function mateFire() {
   mate.cd = MATE.COOLDOWN; mate.flash = 0.08; mate.pose = 0.5;
   const g = mateGun(), c = copCenter(), d = Math.hypot(c.x - g.x, c.y - g.y) || 1;
   mateShots.push({ x: g.x, y: g.y, vx: (c.x - g.x) / d * MATE.SPEED, vy: (c.y - g.y) / d * MATE.SPEED });
-  sfx(1200, 0.05, "square", 300); sfx(220, 0.12, "sawtooth", 70);
+  sfx(1100, 0.04, "square", 300); sfx(200, 0.06, "sawtooth", 80);
 }
 function updateMate(dt) {
   if (mate.cd > 0) mate.cd -= dt;
@@ -116,7 +117,7 @@ function updateMate(dt) {
       cop.aim = 0; cop.shootIn = Math.max(cop.shootIn, MATE.STUN);       // 조준 중이었다면 사격 취소
       burst(b.x, b.y, "#ffe08a", 12, 220);
       popups.push({ x: c.x, y: c.y - 60, txt: broke ? "사격 저지!" : "명중!", life: 0.8 });
-      sfx(700, 0.08, "square", 1100);
+      if (broke) sfx(700, 0.08, "square", 1100);
     }
   }
   mateShots = mateShots.filter(b => !b.done && b.x > -60 && b.y > -40 && b.y < H + 40);
@@ -130,7 +131,7 @@ function reset() {
   spawnIn = 1.2; coinIn = 0.6;
   Object.assign(P, { y: GROUND, vy: 0, jumps: 0, roll: 0, rollCd: 0, hurt: 0, run: 0, onGround: true, dead: false, boost: 0 });
   nitroLeft = lv("nitro");
-  paused = false; throttle = 1; vNow = speed;
+  paused = false; throttle = 1; vNow = speed; held.f = false;
   Object.assign(mate, { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 }); mateShots = [];
   Object.assign(cop, { gap: CHASE.START, shown: CHASE.START, run: 0, hop: 0, sirenIn: 0, shootIn: SHOOT.FIRST, aim: 0, high: false });
   bullets = [];
@@ -199,16 +200,18 @@ addEventListener("keydown", e => {
   else if (["ArrowDown", "KeyS"].includes(e.code)) { e.preventDefault(); dive(); }
   else if (e.code === "KeyC") { e.preventDefault(); if (!e.repeat) roll(); }
   else if (e.code === "KeyX") { e.preventDefault(); if (!e.repeat) nitro(); }
-  else if (e.code === "KeyF") { e.preventDefault(); if (!e.repeat) mateFire(); }
+  else if (e.code === "KeyF") { e.preventDefault(); held.f = true; if (!e.repeat) mateFire(); }
   else if (e.code === "KeyB" && !e.repeat) openShop();
   else if ((e.code === "Enter" || e.code === "KeyR") && state !== "play" && !e.repeat) start();
 });
 addEventListener("keyup", e => {
+  if (e.code === "KeyF") held.f = false;
   if (e.code === "KeyD" || e.code === "ArrowRight") held.d = false;
   if (e.code === "KeyA" || e.code === "ArrowLeft") held.a = false;
 });
 // 다른 창으로 가면 자동 일시정지
-addEventListener("blur", () => { held.d = held.a = false; if (state === "play" && !paused) paused = true; });
+addEventListener("blur", () => { held.d = held.a = held.f = false; if (state === "play" && !paused) paused = true; });
+for (const ev of ["pointerup", "pointercancel", "pointerleave"]) cv.addEventListener(ev, () => { held.f = false; });
 cv.addEventListener("pointerdown", e => {
   e.preventDefault();
   const r = cv.getBoundingClientRect();
@@ -227,7 +230,7 @@ cv.addEventListener("pointerdown", e => {
   if (state === "play" && (paused || inBtn(PAUSE_BTN, x, y))) return togglePause();   // 일시정지 중엔 아무 데나 눌러 계속
   if (state === "title" && inBtn(TITLE_SHOP_BTN, x, y)) return openShop();
   if (state === "play" && nitroLeft > 0 && inBtn(NITRO_BTN, x, y)) return nitro();
-  if (state === "play" && inBtn(MATE_BTN, x, y)) return mateFire();
+  if (state === "play" && inBtn(MATE_BTN, x, y)) { held.f = true; return mateFire(); }   // 누르고 있으면 연발
   if (state === "play" && y > H * 0.55) roll(); else jump();
 });
 
@@ -340,6 +343,7 @@ function update(dt) {
   }
   updateCop(dt);
   updateShooting(dt, pb);
+  if (held.f) mateFire();                 // F를 누르고 있으면 연발
   updateMate(dt);
   if (cop.shown <= CHASE.CATCH) return gameOver("caught");      // 경찰차가 실제로 따라붙어야 잡힘
   obstacles = obstacles.filter(o => o.x > -200);
