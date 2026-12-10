@@ -431,10 +431,16 @@ function updateSign(o, dt) {
 // 경찰 사격
 // 경찰은 거리와 상관없이 계속 쏨 (최대 거리에서도 경찰차 앞부분과 총구는 화면에 보임)
 function copCanShoot() { return !P.dead; }
-function copGun() {           // 창문 밖으로 내민 총구 위치 (게임 좌표)
+function copGun() {           // 창문 밖으로 내민 총구 위치 (게임 좌표). 장갑차는 포탑 끝
   const x = P.x - cop.shown, y = GROUND - cop.hop;
+  if (copArmored()) return { x: x + 60, y: y - 76 };
   return { x: x + 46, y: y - 54 };
 }
+// 별 단계별 추격 차량 (바다에서는 해경선)
+const COP_MODELS = ["police", "police", "suv", "interceptor", "swat", "army"];
+const COP_NAMES = { police: "경찰차", suv: "경찰 SUV", interceptor: "고속 순찰차", swat: "특공대 장갑차", army: "군 장갑차", boat: "해경선" };
+function copModel() { return stage === "sea" ? "boat" : COP_MODELS[stars] || "police"; }
+function copArmored() { const m = copModel(); return m === "swat" || m === "army"; }
 // 총알은 정해진 높이로 수평으로 날아감: low = 땅에 있는 내 차 몸통 높이, high = 지붕 위 허공 (점프하면 걸림)
 const LANE_LOW = GROUND - 26, LANE_HIGH = GROUND - 100;
 function shotTarget(high) { return { x: P.x + 90, y: high ? LANE_HIGH : LANE_LOW }; }
@@ -444,7 +450,7 @@ function updateShooting(dt, pb) {
     if (!copCanShoot()) cop.aim = 0;              // 너무 멀어지면 조준 취소
     else if (cop.aim <= 0) {                       // 발사
       const g = copGun();
-      bullets.push({ x: g.x, y: cop.high ? LANE_HIGH : LANE_LOW, vx: SHOOT.BULLET_SPEED, vy: 0, high: cop.high });
+      bullets.push({ x: g.x, y: cop.high ? LANE_HIGH : LANE_LOW, vx: SHOOT.BULLET_SPEED, vy: 0, high: cop.high, kind: copArmored() ? "rocket" : undefined });
       cop.flash = 0.08;
       shake = Math.max(shake, 3);
       sfx(1400, 0.06, "square", 200); sfx(160, 0.18, "sawtooth", 50);   // 탕!
@@ -516,7 +522,7 @@ function updateCop(dt) {
   cop.hop += (hop - cop.hop) * Math.min(1, dt * 12);
   // 가까워지면 사이렌 소리
   cop.sirenIn -= dt;
-  if (cop.shown < 190 && cop.sirenIn <= 0) { sfx(960, 0.22, "square", 720); cop.sirenIn = 0.5; }
+  if (cop.shown < 190 && cop.sirenIn <= 0 && copModel() !== "army") { sfx(960, 0.22, "square", 720); cop.sirenIn = 0.5; }
 }
 function updateFx(dt) {
   for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 600 * dt; p.life -= dt; }
@@ -543,10 +549,10 @@ const STAR_M = [0, 250, 500, 800, 1100];        // ★1~★5가 되는 거리(m)
 const PORT_M = 1400, SEA_END_M = 1900;           // 항구 도착 거리, 바다 탈출 성공 거리(m)
 const PORT_TIME = 2.4;                           // 항구 전환(어두워졌다 밝아짐) 시간
 const STAR_MSG = ["", "",
-  "★★ 경찰 헬기 출현! 떨어지는 폭탄을 뛰어넘어요",
-  "★★★ 경찰이 더 자주 쏴요!",
-  "★★★★ 장갑차 출현! 로켓은 점프로 피해요",
-  "★★★★★ 군대 출동! 탱크 · 군헬기 · 군장갑차"];
+  "★★ 경찰 SUV로 교체! + 경찰 헬기가 폭탄을 떨어뜨려요",
+  "★★★ 고속 순찰차로 교체! 더 자주 쏴요",
+  "★★★★ 특공대 장갑차로 교체! 로켓을 쏴요",
+  "★★★★★ 군 장갑차로 교체! 탱크 · 군헬기까지 출동"];
 let stage = "road", stars = 1, portT = 0, portNear = false, banner = "", bannerT = 0;
 let atk = null, atkIn = 5;
 // 화면에 나오는 추격자. on = 출동 중, e = 등장 정도(0→1: 화면 왼쪽 밖에서 미끄러져 들어옴)
@@ -603,8 +609,11 @@ function updateWanted(dt) {
       stars = s; showBanner(STAR_MSG[s]);
       sfx(520, 0.15, "square", 780); setTimeout(() => sfx(780, 0.22, "square", 1040), 140);
       if (s >= 2) foes.heli.on = true;
-      if (s >= 4) foes.armor.on = true;
-      if (s >= 5) { foes.armor.on = false; foes.milarmor.on = foes.tank.on = foes.milheli.on = true; }
+      if (s >= 5) foes.tank.on = foes.milheli.on = true;     // 장갑차들은 뒤에서 쫓아오는 추격 차량 자체가 됨
+      // 추격 차량 교체 연출: 연기와 함께 새 차로 바뀜
+      const cx = P.x - cop.shown;
+      burst(cx, GROUND - 40, "rgba(170,175,190,.85)", 22, 200); burst(cx, GROUND - 40, "#ffd23f", 8, 160);
+      popups.push({ x: Math.max(90, cx), y: GROUND - 120, txt: COP_NAMES[copModel()] + "!", life: 1.2 });
     }
     if (stars >= 5 && !portNear && meters() >= PORT_M - 150) { portNear = true; showBanner("⚓ 곧 항구! 보트를 타고 바다로 탈출해요"); }
     if (meters() >= PORT_M) {           // 항구 도착: 남은 위험을 모두 치우고 화면 전환 시작
@@ -940,6 +949,7 @@ function drawFoesFront() {
 // 어둠 속에서도 추격자가 보이도록 빛 구멍을 뚫음
 function wantedLights() {
   if (state === "title") return;
+  if (copArmored()) hole(P.x - cop.shown, GROUND - cop.hop - 50, 130, 0.6);     // 장갑차 추격 차량이 어둠 속에서도 보이게
   for (const k of ["heli", "milheli"]) if (foes[k].e > 0) { const p = foePos(k); hole(p.x, p.y, 95, 0.6); }
   if (foes.heli.e > 0.6 && !P.dead) {                         // 경찰 헬기 탐조등이 내 차를 비춤
     const p = foePos("heli"), sx = p.x - 10, sy = p.y + 22;
@@ -1344,27 +1354,59 @@ function drawCop() {
   ctx.translate(x, y);
   const tilt = cop.hop > 8 ? -0.08 : 0;
   ctx.translate(0, -30); ctx.rotate(tilt); ctx.translate(0, 30);
-  drawCarBody({
-    body: "#f2f3f5", dark: "#1a1d26", roof: "#f2f3f5", wheel: cop.run * 1.2,
-    driver() {
-      ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(10, -54, 7, 0, 7); ctx.fill();
-      ctx.fillStyle = "#1d1b2a"; ctx.beginPath(); ctx.arc(14, -55, 1.6, 0, 7); ctx.fill();
-      ctx.fillStyle = "#1a2550"; rr(3, -66, 15, 7, 3); ctx.fill(); ctx.fillStyle = "#0b0f1c"; ctx.fillRect(8, -60, 13, 2);   // 경찰 모자
-      ctx.fillStyle = "#e8c24a"; ctx.beginPath(); ctx.arc(10, -63, 1.8, 0, 7); ctx.fill();
-      ctx.fillStyle = "#24356b"; ctx.fillRect(4, -48, 12, 3);
-    },
-  });
-  // 경찰차 무늬: 검은 앞뒤 + "경찰" 글씨
-  ctx.fillStyle = "#1a1d26"; ctx.fillRect(-58, -44, 22, 20); ctx.fillRect(38, -44, 20, 20);
-  ctx.fillStyle = "#24356b"; ctx.font = "bold 11px 'Malgun Gothic', sans-serif"; ctx.textAlign = "center"; ctx.fillText("경찰", 0, -27);
-  ctx.fillStyle = "#fff6cc"; rr(50, -40, 9, 8, 3); ctx.fill();
-  // 지붕 경광등
-  ctx.fillStyle = "#1a1d26"; ctx.fillRect(-14, -71, 28, 5);
-  ctx.fillStyle = red ? "#ff3b4e" : "#5a1a22"; rr(-14, -77, 13, 7, 2); ctx.fill();
-  ctx.fillStyle = red ? "#1a2a5a" : "#3b7bff"; rr(1, -77, 13, 7, 2); ctx.fill();
-  if (caught) { ctx.font = "bold 24px sans-serif"; ctx.fillStyle = "#ffd23f"; ctx.fillText("!", 0, -86); }
-  // 사격 자세: 창문 밖으로 팔을 내밀어 총을 겨눔
-  if (!caught && (cop.aim > 0 || cop.flash > 0)) {
+  // 별이 오를수록 추격 차량이 바뀜: 경찰차 → 경찰 SUV → 고속 순찰차 → 특공대 장갑차 → 군 장갑차
+  const model = copModel(), armored = model === "swat" || model === "army";
+  const copDriver = () => {
+    ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(10, -54, 7, 0, 7); ctx.fill();
+    ctx.fillStyle = "#1d1b2a"; ctx.beginPath(); ctx.arc(14, -55, 1.6, 0, 7); ctx.fill();
+    ctx.fillStyle = "#1a2550"; rr(3, -66, 15, 7, 3); ctx.fill(); ctx.fillStyle = "#0b0f1c"; ctx.fillRect(8, -60, 13, 2);   // 경찰 모자
+    ctx.fillStyle = "#e8c24a"; ctx.beginPath(); ctx.arc(10, -63, 1.8, 0, 7); ctx.fill();
+    ctx.fillStyle = "#24356b"; ctx.fillRect(4, -48, 12, 3);
+  };
+  const lightBar = (lx, ly) => {
+    ctx.fillStyle = "#1a1d26"; ctx.fillRect(lx - 14, ly, 28, 5);
+    ctx.fillStyle = red ? "#ff3b4e" : "#5a1a22"; rr(lx - 14, ly - 6, 13, 7, 2); ctx.fill();
+    ctx.fillStyle = red ? "#1a2a5a" : "#3b7bff"; rr(lx + 1, ly - 6, 13, 7, 2); ctx.fill();
+  };
+  ctx.font = "bold 11px 'Malgun Gothic', sans-serif"; ctx.textAlign = "center";
+  if (model === "police") {                     // ★1 흰·검정 경찰차
+    drawCarBody({ body: "#f2f3f5", dark: "#1a1d26", roof: "#f2f3f5", wheel: cop.run * 1.2, driver: copDriver });
+    ctx.fillStyle = "#1a1d26"; ctx.fillRect(-58, -44, 22, 20); ctx.fillRect(38, -44, 20, 20);
+    ctx.fillStyle = "#24356b"; ctx.font = "bold 11px 'Malgun Gothic', sans-serif"; ctx.fillText("경찰", 0, -27);
+    ctx.fillStyle = "#fff6cc"; rr(50, -40, 9, 8, 3); ctx.fill();
+    lightBar(0, -71);
+  } else if (model === "suv") {                 // ★2 크고 높은 남색 경찰 SUV
+    for (const wx of [-38, 38]) {
+      ctx.save(); ctx.translate(wx, -16); ctx.rotate(cop.run * 1.2);
+      ctx.fillStyle = "#121318"; ctx.beginPath(); ctx.arc(0, 0, 16, 0, 7); ctx.fill();
+      ctx.fillStyle = "#8a909e"; ctx.beginPath(); ctx.arc(0, 0, 7, 0, 7); ctx.fill(); ctx.fillRect(-1.5, -7, 3, 14); ctx.restore();
+    }
+    ctx.fillStyle = "#1c2b52"; rr(-64, -54, 128, 36, 8); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-58, -54); ctx.lineTo(-54, -84); ctx.lineTo(26, -84); ctx.lineTo(44, -54); ctx.fill();
+    ctx.fillStyle = "#9fc3e8"; ctx.fillRect(-48, -79, 30, 20);
+    ctx.beginPath(); ctx.moveTo(-12, -79); ctx.lineTo(22, -79); ctx.lineTo(36, -59); ctx.lineTo(-12, -59); ctx.fill();
+    ctx.save(); ctx.translate(2, -6); copDriver(); ctx.restore();
+    ctx.fillStyle = "#8fd0ff"; ctx.fillRect(-64, -40, 128, 5);
+    ctx.fillStyle = "#e8ecf2"; ctx.fillText("경찰", -10, -24);
+    ctx.fillStyle = "#121318"; for (const wx of [-38, 38]) { ctx.beginPath(); ctx.arc(wx, -18, 19, Math.PI, 0); ctx.fill(); }
+    ctx.fillStyle = "#fff6cc"; rr(55, -50, 9, 8, 3); ctx.fill();
+    lightBar(-14, -89);
+  } else if (model === "interceptor") {         // ★3 검정·노랑 고속 순찰차 (낮고 날렵함)
+    drawCarBody({ body: "#17181d", dark: "#000", roof: "#17181d", wheel: cop.run * 1.2, driver: copDriver });
+    ctx.fillStyle = "#ffd23f"; ctx.fillRect(-58, -36, 116, 4); ctx.fillRect(30, -44, 28, 3);
+    ctx.fillStyle = "#ffd23f"; ctx.fillText("고속 경찰", -6, -24);
+    ctx.fillStyle = "#fff6cc"; rr(50, -40, 9, 8, 3); ctx.fill();
+    ctx.fillStyle = "#3a3d46"; ctx.beginPath(); ctx.moveTo(-58, -46); ctx.lineTo(-66, -56); ctx.lineTo(-52, -56); ctx.lineTo(-46, -46); ctx.fill();   // 스포일러
+    lightBar(0, -71);
+  } else {                                      // ★4 특공대 장갑차 / ★5 군 장갑차
+    drawArmor({ x: 0, y: 0 }, model === "army");
+    if (model === "swat") lightBar(-4, -90);
+  }
+  ctx.textAlign = "center";
+  if (caught) { ctx.font = "bold 24px sans-serif"; ctx.fillStyle = "#ffd23f"; ctx.fillText("!", 0, armored ? -100 : -86); }
+  if (armored && !caught && cop.aim > 0 && Math.floor(t * 10) % 2 === 0) { ctx.font = "bold 24px sans-serif"; ctx.fillStyle = "#ff4a5a"; ctx.fillText("!", 0, -104); }
+  // 사격 자세: 창문 밖으로 팔을 내밀어 총을 겨눔 (장갑차는 포탑에서 로켓을 쏨)
+  if (!armored && !caught && (cop.aim > 0 || cop.flash > 0)) {
     const tg = shotTarget(cop.high), g = copGun();
     const ang = Math.atan2(tg.y - g.y, tg.x - g.x);
     ctx.save(); ctx.translate(22, -52); ctx.rotate(ang);
@@ -1376,7 +1418,8 @@ function drawCop() {
   }
   const m = ctx.getTransform();
   cop.lamp = { x: (m.a * 58 + m.c * -36 + m.e) / SX - shakeX, y: (m.b * 58 + m.d * -36 + m.f) / SY - shakeY, ang: tilt + 0.03 };
-  cop.siren = { x: (m.c * -74 + m.e) / SX - shakeX, y: (m.d * -74 + m.f) / SY - shakeY, red };
+  const sirenY = model === "suv" ? -92 : model === "swat" ? -93 : -74;
+  cop.siren = model === "army" ? null : { x: (m.c * sirenY + m.e) / SX - shakeX, y: (m.d * sirenY + m.f) / SY - shakeY, red };
   ctx.restore();
 }
 
@@ -1543,7 +1586,7 @@ function drawShots() {
 function drawChaseMeter() {
   const r = Math.max(0, Math.min(1, (cop.shown - CHASE.CATCH) / (CHASE.MAX - CHASE.CATCH)));
   const bx = W / 2 - 130, by = 30, bw = 260, bh = 14;
-  text(stage === "sea" ? "해경선과의 거리" : "경찰차와의 거리", W / 2, 24, 14, "#e8dcc4");
+  text(COP_NAMES[copModel()] + (copModel() === "boat" ? "과의 거리" : "와의 거리"), W / 2, 24, 14, "#e8dcc4");
   ctx.fillStyle = "rgba(0,0,0,.6)"; rr(bx - 2, by - 2, bw + 4, bh + 4, 9); ctx.fill();
   ctx.fillStyle = r > 0.55 ? "#4fd17a" : r > 0.3 ? "#ffc23f" : "#ff4a5a";
   rr(bx, by, Math.max(bh, bw * r), bh, 7); ctx.fill();
@@ -1555,7 +1598,7 @@ function drawChaseMeter() {
     const g = ctx.createLinearGradient(0, 0, 160, 0);
     g.addColorStop(0, `rgba(255,30,50,${pulse})`); g.addColorStop(1, "rgba(255,30,50,0)");
     ctx.fillStyle = g; ctx.fillRect(0, 0, 160, H);
-    if (Math.floor(t * 3) % 2 === 0) text(stage === "sea" ? "해경선이 바로 뒤에!" : "경찰차가 바로 뒤에!", W / 2, 70, 20, "#ff6a6a");
+    if (Math.floor(t * 3) % 2 === 0) text(COP_NAMES[copModel()] + " 바로 뒤에!", W / 2, 70, 20, "#ff6a6a");
   }
 }
 
@@ -1643,7 +1686,7 @@ function draw() {
     drawBank(W - 24, 40);
   } else if (state === "over") {
     panel(W / 2 - 260, 120, 520, 330);
-    text(endReason === "escape" ? "🎉 바다로 탈출 성공!" : endReason === "caught" ? (stage === "sea" ? "🚨 해경에게 잡혔어요!" : "🚨 경찰차에 잡혔어요!") : "앗, 부딪혔어요!", W / 2, 186, 36, endReason === "escape" ? "#7dffa8" : "#ff8f6a");
+    text(endReason === "escape" ? "🎉 바다로 탈출 성공!" : endReason === "caught" ? (stage === "sea" ? "🚨 해경에게 잡혔어요!" : `🚨 ${COP_NAMES[copModel()]}에 잡혔어요!`) : "앗, 부딪혔어요!", W / 2, 186, 36, endReason === "escape" ? "#7dffa8" : "#ff8f6a");
     text(`점수 ${score()}`, W / 2, 238, 30, "#fff");
     text(`${Math.floor(dist / 100)} m · +${coins * COIN_VALUE}코인 (지갑 ${bank}코인)`, W / 2, 272, 18, "#e8dcc4");
     text(score() >= best && best > 0 ? "★ 새 최고 기록! ★" : `최고 기록 ${best}`, W / 2, 306, 20, "#ffd23f");
