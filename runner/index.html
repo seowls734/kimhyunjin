@@ -97,6 +97,7 @@ function mateGun() { return { x: P.x - 76, y: P.y - 62 }; }   // 짐칸 동료�
 // 동료가 겨누는 곳: 도로에서는 추격 차량, 바다에서는 해군 전투함
 function copCenter() {
   if (stage === "sea") { const w = foePos("warship"); return { x: w.x + 100, y: GROUND - 50 }; }
+  if (stage === "air") { const j = foePos("jet1"); return { x: j.x, y: j.y }; }
   return { x: P.x - cop.shown, y: GROUND - cop.hop - 38 };
 }
 function mateFire() {
@@ -127,9 +128,9 @@ function updateMate(dt) {
       burst(b.x, b.y, "#ffe08a", 12, 220);
       if (broke) { popups.push({ x: c.x, y: c.y - 60, txt: "사격 저지!", life: 0.8 }); sfx(700, 0.08, "square", 1100); }
       // 바다: 전투함이 함포를 겨누는 중에 맞히면 포격 취소
-      if (stage === "sea" && atk && atk.k === "warship" && atk.aim > 0) {
+      if (atk && atk.aim > 0 && ((stage === "sea" && atk.k === "warship") || (stage === "air" && atk.k === "jet1"))) {
         atk = null; atkIn = 1.5;
-        popups.push({ x: Math.max(90, c.x), y: c.y - 60, txt: "포격 저지!", life: 0.9 }); sfx(700, 0.08, "square", 1100);
+        popups.push({ x: Math.max(90, c.x), y: c.y - 60, txt: stage === "air" ? "미사일 저지!" : "포격 저지!", life: 0.9 }); sfx(700, 0.08, "square", 1100);
       }
     }
   }
@@ -288,6 +289,7 @@ const KINDS = {
 };
 function spawn() {
   // 경찰이 조준 중이거나 총알이 날아오는 중이면 새 장애물을 잠시 내보내지 않음 (총알과 장애물이 겹쳐 피할 수 없는 상황 방지)
+  if (stage === "air") { spawnIn = 99; return; }                     // 하늘에는 장애물 없음 (미사일만)
   if (threatBusy() || planeWaiting()) { spawnIn = 0.25; return; }   // 비행기 앞 바다는 비워 둠
   const lvl = Math.min(1, dist / 30000);
   let pool = ["cone", "cone", "barrier", "sign"];
@@ -395,7 +397,7 @@ function update(dt) {
   updateMate(dt);
   updateWanted(dt);                         // 수배 별 · 추가 추격자 · 항구/바다
   if (state !== "play") return;
-  if (stage !== "sea" && cop.shown <= CHASE.CATCH && portT <= 0) return gameOver("caught");      // 경찰차가 실제로 따라붙어야 잡힘
+  if (stage === "road" && cop.shown <= CHASE.CATCH && portT <= 0) return gameOver("caught");      // 경찰차가 실제로 따라붙어야 잡힘
   obstacles = obstacles.filter(o => o.x > -200);
 
   const mr = magnetR();
@@ -440,7 +442,7 @@ function updateSign(o, dt) {
 }
 // 경찰 사격
 // 경찰은 거리와 상관없이 계속 쏨 (최대 거리에서도 경찰차 앞부분과 총구는 화면에 보임)
-function copCanShoot() { return !P.dead && stage !== "sea"; }     // 바다에는 해경선이 없음
+function copCanShoot() { return !P.dead && stage === "road"; }     // 바다에는 해경선이 없음
 function copGun() {           // 창문 밖으로 내민 총구 위치 (게임 좌표). 장갑차는 포탑 끝
   const x = P.x - cop.shown, y = GROUND - cop.hop;
   if (copArmored()) return { x: x + 60, y: y - 76 };
@@ -501,7 +503,7 @@ function updateShooting(dt, pb) {
 // 다침(장애물·총알 공통): 바로 끝나지 않고 속도가 줄며, 그 사이 경찰차가 따라붙음
 function hurt(x, y, label) {
   // 바다: 추격 차량이 없는 대신 보트 내구도가 줄고, 다 닳으면 가라앉음
-  if (stage === "sea") { seaHp--; if (seaHp <= 0) { burst(P.x, GROUND - 20, "#9fd4ff", 30, 260); return gameOver("sunk"); } }
+  if (stage !== "road") { seaHp--; if (seaHp <= 0) { burst(P.x, GROUND - 20, "#9fd4ff", 30, 260); return gameOver(stage === "air" ? "downed" : "sunk"); } }
   P.hurt = CHASE.HURT_TIME;
   cop.gap -= bumperHit();
   speed = Math.max(380, speed * 0.85);
@@ -534,7 +536,7 @@ function updateCop(dt) {
   cop.hop += (hop - cop.hop) * Math.min(1, dt * 12);
   // 가까워지면 사이렌 소리
   cop.sirenIn -= dt;
-  if (cop.shown < 190 && cop.sirenIn <= 0 && copModel() !== "army" && stage !== "sea") { sfx(960, 0.22, "square", 720); cop.sirenIn = 0.5; }
+  if (cop.shown < 190 && cop.sirenIn <= 0 && copModel() !== "army" && stage === "road") { sfx(960, 0.22, "square", 720); cop.sirenIn = 0.5; }
 }
 function updateFx(dt) {
   for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 600 * dt; p.life -= dt; }
@@ -569,11 +571,11 @@ let stage = "road", stars = 1, portT = 0, portNear = false, banner = "", bannerT
 let atk = null, atkIn = 5;
 // 화면에 나오는 추격자. on = 출동 중, e = 등장 정도(0→1: 화면 왼쪽 밖에서 미끄러져 들어옴)
 const foes = {};
-for (const k of ["heli", "armor", "tank", "milheli", "milarmor", "warship", "sub"]) foes[k] = { on: false, e: 0 };
+for (const k of ["heli", "armor", "tank", "milheli", "milarmor", "warship", "sub", "jet1", "jet2"]) foes[k] = { on: false, e: 0 };
 const LANE_B = 534;                              // 앞 차선(화면 아래쪽) 바퀴 높이
 const meters = () => dist / 100;
 function resetWanted() {
-  stage = "road"; stars = 1; portT = 0; portNear = false; planeNear = false; endT = 0; banner = ""; bannerT = 0; atk = null; atkIn = 5;
+  stage = "road"; stars = 1; portT = 0; portNear = false; planeNear = false; endT = 0; airFade = 0; banner = ""; bannerT = 0; atk = null; atkIn = 5;
   for (const k in foes) { foes[k].on = false; foes[k].e = 0; }
 }
 function showBanner(s, time = 2.8) { banner = s; bannerT = time; }
@@ -589,6 +591,8 @@ function foePos(k) {
     case "tank":     return { x: -10 + off, y: LANE_B };
     case "warship":  return { x: -40 + off * 0.7, y: GROUND + 8 };
     case "sub":      return { x: 140 + off, y: 508 };
+    case "jet1":     return { x: 140 + Math.sin(t * 0.8) * 35 + off, y: 200 + Math.sin(t * 1.1) * 40 };
+    case "jet2":     return { x: 110 + Math.sin(t * 0.6 + 2) * 35 + off, y: 320 + Math.sin(t * 1.4) * 22 };
   }
 }
 // 공격 종류. rocket = 차 높이로 수평으로 날아옴(땅에 그대로 있으면 안전), torpedo = 물 위로 낮게 옴(점프),
@@ -600,6 +604,8 @@ const SHOOTERS = {
   tank:     { type: "shell",   aim: 0.6, flight: 1.1, label: "포탄! 떨어질 때 점프" },
   warship:  { type: "shell",   aim: 0.6, flight: 1.2, label: "함포! 떨어질 때 점프" },
   sub:      { type: "torpedo", high: false, aim: 0.95, speed: 540, label: "어뢰! 점프" },
+  jet1:     { type: "rocket", high: true,  fromLeft: true, aim: 0.9, speed: 560, label: "전투기 미사일! 점프 금지" },
+  jet2:     { type: "rocket", high: false, fromLeft: true, aim: 0.9, speed: 560, label: "전투기 미사일! 점프" },
 };
 function shooterGun(k) {
   const p = foePos(k);
@@ -609,9 +615,10 @@ function shooterGun(k) {
     case "tank":     return { x: p.x + 124, y: p.y - 93 };
     case "warship":  return { x: p.x + 247, y: p.y - 70 };
     case "sub":      return { x: p.x + 100, y: p.y - 6 };
+    case "jet1": case "jet2": return { x: p.x + 20, y: p.y + 10 };
   }
 }
-function attackGap() { return Math.max(1.4, (stage === "sea" ? 2.2 : 3.4 - (stars - 3) * 0.5)) + Math.random() * 1.4; }
+function attackGap() { return Math.max(1.4, (stage === "air" ? 1.9 : stage === "sea" ? 2.2 : 3.4 - (stars - 3) * 0.5)) + Math.random() * 1.4; }
 
 function updateWanted(dt) {
   if (bannerT > 0) bannerT -= dt;
@@ -642,6 +649,8 @@ function updateWanted(dt) {
   updateAttack(dt);
   if (stage === "sea" && !planeNear && planeWaiting()) { planeNear = true; showBanner("✈ 앞에 수상 비행기가 기다려요! 조금만 더!"); }
   if (stage === "sea" && meters() >= SEA_END_M) startEnding();
+  if (airFade > 0) airFade -= dt;
+  if (stage === "air" && meters() >= AIR_END_M) winGame();
 }
 function enterSea() {
   stage = "sea";
@@ -659,9 +668,9 @@ function enterSea() {
 const SEA_HP = 3;
 let seaHp = SEA_HP;
 function drawSeaHp() {
-  text("보트 내구도", W / 2, 24, 14, "#e8dcc4");
+  text(stage === "air" ? "비행기 내구도" : "보트 내구도", W / 2, 24, 14, "#e8dcc4");
   for (let i = 0; i < SEA_HP; i++) text("♥", W / 2 - 30 + i * 30, 52, 26, i < seaHp ? "#ff4a5a" : "rgba(255,255,255,.2)");
-  if (seaHp === 1 && Math.floor(t * 3) % 2 === 0) text("한 번만 더 맞으면 가라앉아요!", W / 2, 80, 18, "#ff6a6a");
+  if (seaHp === 1 && Math.floor(t * 3) % 2 === 0) text(stage === "air" ? "한 번만 더 맞으면 추락해요!" : "한 번만 더 맞으면 가라앉아요!", W / 2, 80, 18, "#ff6a6a");
 }
 const ESCAPE_BONUS = 20;            // 탈출 성공 보너스 동전 개수 (×25코인)
 // ---------------------------------------------------------------- 마지막: 수상 비행기를 타고 탈출 (짧은 장면)
@@ -691,7 +700,7 @@ function updateEnding(dt) {
   if (before < 1.3 && endT >= 1.3) { sfx(120, 1.2, "sawtooth", 400); showBanner("✈ 이륙! 하늘로 탈출!", 2.5); }
   const pp = planePos();
   if (endT > 1.3 && Math.random() < 0.6) particles.push({ x: pp.x - 70, y: pp.y - 4, vx: -160 - Math.random() * 120, vy: -40 - Math.random() * 60, life: 0.4, col: "rgba(210,230,250,.7)" });
-  if (endT >= ENDING_TIME) winGame();
+  if (endT >= ENDING_TIME) enterAir();          // 이륙 장면 뒤 하늘 구간으로
 }
 // 수상 비행기: 흰 몸통 + 빨간 줄, 위 날개, 아래 물에 뜨는 플로트, 앞 프로펠러
 function drawPlane() {
@@ -700,6 +709,11 @@ function drawPlane() {
   const p = planePos();
   if (p.x > W + 160) return;
   ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.ang);
+  drawPlaneBody(state === "ending" && endT > 0.9, state === "ending" && endT > 0.6);
+  ctx.restore();
+}
+// 비행기 몸통 (현재 위치·각도 기준). crew = 창문에 두 사람, fast = 프로펠러 빠르게
+function drawPlaneBody(crew, fast) {
   ctx.fillStyle = "#2a2d34";                                       // 플로트 지지대
   ctx.fillRect(-36, -30, 4, 18); ctx.fillRect(30, -30, 4, 18);
   ctx.fillStyle = "#d9dde4"; rr(-64, -14, 128, 12, 6); ctx.fill();  // 플로트
@@ -712,18 +726,73 @@ function drawPlane() {
   ctx.fillStyle = "rgba(255,224,140,.9)";                           // 창문 불빛
   for (let i = 0; i < 4; i++) { rr(-30 + i * 18, -68, 11, 9, 3); ctx.fill(); }
   ctx.fillStyle = "#9fc3e8"; ctx.beginPath(); ctx.moveTo(48, -72); ctx.lineTo(68, -70); ctx.lineTo(78, -58); ctx.lineTo(50, -58); ctx.fill();
-  if (state === "ending" && endT > 0.9) {                           // 창문에 주인공(모자)과 동료(두건)
+  if (crew) {                                                      // 창문에 주인공(모자)과 동료(두건)
     ctx.fillStyle = "#f3c9a0"; ctx.beginPath(); ctx.arc(60, -63, 5, 0, 7); ctx.fill();
     ctx.fillStyle = "#7d5733"; rr(55, -71, 10, 5, 2); ctx.fill();
     ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(-6, -63, 4, 0, 7); ctx.fill();
     ctx.fillStyle = "#3f9a5a"; rr(-11, -69, 10, 4, 2); ctx.fill();
   }
   ctx.fillStyle = "#2a2d34"; rr(86, -60, 6, 8, 2); ctx.fill();      // 프로펠러
-  const spin = state === "ending" && endT > 0.6 ? 1 : 0.3;
-  const blade = 30 * Math.abs(Math.cos(t * (spin > 0.5 ? 40 : 6)));
+  const blade = 30 * Math.abs(Math.cos(t * (fast ? 40 : 6)));
   ctx.fillStyle = "rgba(200,205,215,.7)"; ctx.fillRect(92, -56 - blade, 3, blade * 2);
   ctx.fillStyle = Math.floor(t * 3) % 2 ? "#ff3b4e" : "#3a1015"; ctx.beginPath(); ctx.arc(-100, -96, 3, 0, 7); ctx.fill();   // 꼬리 등
+}
+// ---------------------------------------------------------------- 하늘: 비행기로 도망치는 마지막 구간 + 군 전투기 추격
+// 이륙 장면이 끝나면 직접 비행기를 조종. 군 전투기 두 대가 뒤에서 미사일을 쏨 (위쪽 미사일 = 점프 금지, 아래쪽 = 점프)
+// 비행기 내구도 ♥3, AIR_END_M에 도착하면 전투기를 따돌리고 탈출 성공
+const AIR_END_M = SEA_END_M + 450;
+let airFade = 0;
+function enterAir() {
+  stage = "air"; state = "play";
+  obstacles = []; pickups = []; bullets = []; mateShots = []; booms = []; atk = null; atkIn = 2.5;
+  for (const k in foes) { foes[k].on = false; foes[k].e = 0; }
+  foes.jet1.on = foes.jet2.on = true;
+  seaHp = SEA_HP;
+  Object.assign(P, { y: GROUND, vy: 0, onGround: true, jumps: 0, roll: 0, rollCd: 0, hurt: 0 });
+  spawnIn = 99; coinIn = 1;
+  airFade = 0.9;
+  showBanner("✈ 군 전투기 출격! 미사일을 피해서 도망쳐요", 3.2);
+  sfx(200, 0.6, "sawtooth", 90);
+}
+// 군 전투기: 회색 몸통, 삼각 날개, 꼬리 날개, 조종석, 엔진 불꽃
+function drawJet(p) {
+  ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(Math.sin(t * 1.3 + p.x) * 0.05);
+  const fl = 18 + Math.random() * 10;                                                // 엔진 불꽃
+  const g = ctx.createLinearGradient(-70 - fl, 0, -58, 0);
+  g.addColorStop(0, "rgba(255,120,40,0)"); g.addColorStop(1, "rgba(255,220,140,.95)");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(-58, -5); ctx.lineTo(-70 - fl, 0); ctx.lineTo(-58, 5); ctx.fill();
+  ctx.fillStyle = "#9aa3b2";                                                          // 몸통
+  ctx.beginPath(); ctx.moveTo(-60, -6); ctx.lineTo(40, -7); ctx.quadraticCurveTo(70, -4, 78, 0); ctx.quadraticCurveTo(70, 5, 40, 6); ctx.lineTo(-60, 6); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#7b8494";                                                          // 삼각 날개
+  ctx.beginPath(); ctx.moveTo(-20, 2); ctx.lineTo(10, 2); ctx.lineTo(-34, 22); ctx.lineTo(-44, 22); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-46, -5); ctx.lineTo(-56, -26); ctx.lineTo(-46, -26); ctx.lineTo(-30, -6); ctx.fill();   // 꼬리 날개
+  ctx.fillStyle = "#9fc3e8"; ctx.beginPath(); ctx.ellipse(30, -7, 13, 5, 0, Math.PI, 0); ctx.fill();   // 조종석
+  ctx.fillStyle = "#c9ced8"; ctx.fillRect(-14, 8, 22, 4);                             // 날개 아래 미사일
+  ctx.fillStyle = "#e8e4c8"; ctx.font = "bold 10px sans-serif"; ctx.textAlign = "center"; ctx.fillText("★", -10, 4);
+  ctx.fillStyle = Math.floor(t * 4 + p.x) % 2 ? "#ff3b4e" : "#3a1015"; ctx.beginPath(); ctx.arc(-52, -25, 2.5, 0, 7); ctx.fill();
   ctx.restore();
+}
+// 밤하늘: 구름이 흘러가고 아래로 먼 바다와 해안 불빛
+function drawSky() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#0a1024"); g.addColorStop(0.75, "#1f2a4a"); g.addColorStop(1, "#0b1426");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#08101f"; ctx.fillRect(0, 500, W, H - 500);                         // 먼 바다
+  for (const [sp, y, a, sz] of [[0.15, 120, 0.10, 1.4], [0.35, 250, 0.14, 1.1], [0.8, 400, 0.18, 0.9]]) {   // 구름 3겹
+    const off = (dist * sp) % 520;
+    ctx.fillStyle = `rgba(150,165,200,${a})`;
+    for (let x = -off - 520; x < W + 520; x += 520) {
+      ctx.beginPath(); ctx.ellipse(x + 100, y, 90 * sz, 22 * sz, 0, 0, 7); ctx.ellipse(x + 160, y - 14 * sz, 60 * sz, 24 * sz, 0, 0, 7); ctx.ellipse(x + 330, y + 30, 110 * sz, 20 * sz, 0, 0, 7); ctx.fill();
+    }
+  }
+}
+// 하늘에서 바다 아래 해안 불빛 (어둠 위에 그림)
+function drawAirLights() {
+  const off = (dist * 0.1) % 37;
+  for (let i = 0; i < 40; i++) {
+    const x = ((i * 53 - off * (1 + i % 3)) % W + W) % W, y = 506 + (i * 13) % 30;
+    ctx.fillStyle = i % 3 ? "rgba(255,214,120,.5)" : "rgba(170,200,255,.4)"; ctx.fillRect(x, y, 2, 2);
+  }
 }
 function winGame() {
   coins += ESCAPE_BONUS;
@@ -755,7 +824,7 @@ function updateAttack(dt) {
   const list = Object.keys(SHOOTERS).filter(k => foes[k].on && foes[k].e >= 1);
   if (!list.length) return;
   const k = list[Math.floor(Math.random() * list.length)], S = SHOOTERS[k], g = shooterGun(k);
-  const arrive = S.aim + (S.type === "shell" ? S.flight : Math.max(0, P.x - 44 - (S.type === "torpedo" ? -60 : g.x)) / S.speed);
+  const arrive = S.aim + (S.type === "shell" ? S.flight : Math.max(0, P.x - 44 - ((S.type === "torpedo" || S.fromLeft) ? -60 : g.x)) / S.speed);
   // 도착할 무렵(앞뒤 0.9초) 넘어야 할 장애물이 있으면 쏘지 않고 잠시 기다림
   const busy = obstacles.some(o => {
     if (o.broken) return false;
@@ -775,7 +844,7 @@ function fireAttack(a) {
   } else {
     // 날아가며 정해진 높이(ty)로 빠르게 맞춰짐. 맞았는지는 처음부터 ty 높이로 판정
     const ty = S.type === "torpedo" ? GROUND - 12 : S.high ? LANE_HIGH : LANE_LOW;
-    const sx = S.type === "torpedo" ? -60 : g.x, sy = S.type === "torpedo" ? ty : g.y;
+    const sx = (S.type === "torpedo" || S.fromLeft) ? -60 : g.x, sy = S.type === "torpedo" ? ty : g.y;   // 어뢰·전투기 미사일은 화면 왼쪽 밖에서 날아옴
     bullets.push({ x: sx, y: sy, ty, vx: S.speed, vy: 0, high: !!S.high, kind: S.type });
     sfx(S.type === "torpedo" ? 140 : 240, 0.3, "sawtooth", 60);
     a.done = true;
@@ -1024,6 +1093,7 @@ function drawObstacleX(o) {
 function drawFoesBack() {
   if (state === "title") return;
   if (foes.warship.e > 0) drawWarship(foePos("warship"));
+  for (const k of ["jet2", "jet1"]) if (foes[k].e > 0) drawJet(foePos(k));
   if (foes.milheli.e > 0) drawHeli(foePos("milheli"), true);
   if (foes.heli.e > 0) drawHeli(foePos("heli"), false);
 }
@@ -1048,6 +1118,8 @@ function wantedLights() {
   for (const k of ["armor", "milarmor", "tank"]) if (foes[k].e > 0) { const p = foePos(k); hole(p.x, p.y - 44, 125, 0.55); }
   if (foes.sub.e > 0) { const p = foePos("sub"); hole(p.x, p.y - 10, 120, 0.5); }
   if (foes.warship.e > 0) { const p = foePos("warship"); hole(p.x + 30, p.y - 70, 240, 0.5); }
+  for (const k of ["jet1", "jet2"]) if (foes[k].e > 0) { const p = foePos(k); hole(p.x, p.y, 140, 0.85); }
+  if (stage === "air") hole(P.x, P.y - 50, 140, 0.55);              // 내 비행기 주변
   for (const o of obstacles) if (o.k === "fire" && !o.broken) hole(o.x + o.w / 2, o.drop > 0 ? 200 : GROUND - 10, 90, 0.7);
   for (const e of booms) hole(e.x, e.y, 170, 0.85 * e.life / BOOM.LIFE);
   if (atk && atk.shell) { const s = shellPos(atk); hole(s.x, s.y, 60, 0.6); }
@@ -1092,7 +1164,7 @@ function drawWantedFx() {
         const ly = S.type === "torpedo" ? GROUND - 12 : S.high ? LANE_HIGH : LANE_LOW;
         ctx.strokeStyle = `rgba(255,50,60,${0.35 + 0.55 * k})`; ctx.lineWidth = 2; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -t * 60;
         ctx.beginPath();
-        if (S.type === "torpedo") { ctx.moveTo(0, ly); ctx.lineTo(W + 20, ly); }
+        if (S.type === "torpedo" || S.fromLeft) { ctx.moveTo(0, ly); ctx.lineTo(W + 20, ly); }
         else { ctx.moveTo(g.x, g.y); ctx.lineTo(g.x + 30, ly); ctx.lineTo(W + 20, ly); }
         ctx.stroke(); ctx.setLineDash([]);
       }
@@ -1134,13 +1206,14 @@ function drawProjectile(b) {
 }
 // 화면 왼쪽 위: 수배 별 + 항구/탈출까지 남은 거리, 가운데: 알림
 function drawWantedHud() {
-  const lit = stage === "sea" ? 5 : stars;
+  const lit = stage !== "road" ? 5 : stars;
   for (let i = 0; i < 5; i++) {
     const on = i < lit, x = 34 + i * 26, y = 116;
     const blink = on && stars >= 5 && Math.floor(t * 4) % 2 === 0;
     text("★", x, y, 26, on ? (blink ? "#ff8f6a" : "#ffd23f") : "rgba(255,255,255,.18)");
   }
   if (stage === "road" && stars >= 4) text(`⚓ 항구까지 ${Math.max(0, Math.ceil(PORT_M - meters()))} m`, 24, 146, 15, "#9fd4ff", "left");
+  if (stage === "air") text(`🏁 탈출까지 ${Math.max(0, Math.ceil(AIR_END_M - meters()))} m`, 24, 146, 15, "#9fffbf", "left");
   if (stage === "sea") text(`✈ 비행기까지 ${Math.max(0, Math.ceil(SEA_END_M - meters()))} m`, 24, 146, 15, "#9fffbf", "left");
   if (bannerT > 0 && banner) {
     ctx.globalAlpha = Math.min(1, bannerT * 2);
@@ -1170,7 +1243,7 @@ for (let i = 0, x = 0; i < 24; i++) {
 const SKY_LEN = SKYLINE.reduce((s, b) => s + b.w + 6, 0);
 const SKY_BASE = 330;
 
-function drawBackground() { if (stage === "sea") return drawSea(); drawRoad(); }
+function drawBackground() { if (stage === "air") return drawSky(); if (stage === "sea") return drawSea(); drawRoad(); }
 function drawRoad() {
   // 밤하늘
   const g = ctx.createLinearGradient(0, 0, 0, GROUND);
@@ -1229,6 +1302,7 @@ function drawEmissive() {
   ctx.beginPath(); ctx.arc(820, 80, 20, 0, 7); ctx.fill();
   ctx.fillStyle = "rgba(240,236,200,.08)";
   ctx.beginPath(); ctx.arc(820, 80, 60, 0, 7); ctx.fill();
+  if (stage === "air") { drawAirLights(); ctx.restore(); return; }     // 하늘에서는 건물 창문 대신 아래 해안 불빛
   const far = (dist * 0.12) % SKY_LEN;
   for (let rep = -1; rep < 2; rep++)
     SKYLINE.forEach((b, i) => {
@@ -1408,14 +1482,14 @@ function drawPlayer() {
   ctx.translate(P.x, P.y);
   ctx.fillStyle = "rgba(0,0,0,.35)";
   const shadowS = Math.max(0.4, 1 - (GROUND - P.y) / 260);
-  ctx.beginPath(); ctx.ellipse(0, GROUND - P.y, 60 * shadowS, 6 * shadowS, 0, 0, 7); ctx.fill();
+  if (stage !== "air") { ctx.beginPath(); ctx.ellipse(0, GROUND - P.y, 60 * shadowS, 6 * shadowS, 0, 0, 7); ctx.fill(); }
   // 차 기울기: 구르기 = 한 바퀴, 점프 = 오를 때 앞이 들림, 잡힘 = 살짝 찌그러짐
   let tilt = 0;
   if (P.roll > 0 && !P.dead) tilt = -(1 - P.roll / ROLL_TIME) * Math.PI * 2;
   else if (!P.onGround) tilt = Math.max(-0.18, Math.min(0.18, P.vy / 4000));
   else if (P.dead) tilt = 0.05;
   ctx.translate(0, -30); ctx.rotate(tilt); ctx.translate(0, 30 + (P.onGround && !P.dead ? Math.sin(P.run * 3) * 0.8 : 0));
-  if (stage === "sea") drawBoat(tilt); else drawTruck(tilt);
+  if (stage === "air") drawPlaneBody(true, true); else if (stage === "sea") drawBoat(tilt); else drawTruck(tilt);
   if (P.dead) {   // 연기
     ctx.fillStyle = "rgba(120,120,130,.5)";
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(40 + i * 8, -60 - i * 14 - (t * 30) % 14, 8 + i * 3, 0, 7); ctx.fill(); }
@@ -1431,7 +1505,7 @@ function drawPlayer() {
 
 // 쫓아오는 경찰차: 흰·검정 차체, 지붕 경광등, 창문 안에 경찰
 function drawCop() {
-  if (stage === "sea") { cop.lamp = cop.siren = null; return; }     // 바다에는 해경선 없음
+  if (stage !== "road") { cop.lamp = cop.siren = null; return; }    // 바다·하늘에는 추격 차량 없음
   const x = P.x - cop.shown;
   cop.lamp = null; cop.siren = null;
   if (x < -90) return;
@@ -1724,6 +1798,9 @@ function draw() {
   ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
   if (flash > 0) { ctx.fillStyle = `rgba(255,80,60,${flash * 0.35})`; ctx.fillRect(0, 0, W, H); }
   drawPortFade();
+  // 이륙 장면 끝 → 하늘 구간: 어두워졌다가 밝아짐
+  const fa = state === "ending" ? Math.max(0, (endT - (ENDING_TIME - 1)) / 1) : airFade / 0.9;
+  if (fa > 0) { ctx.fillStyle = `rgba(0,0,0,${Math.min(1, fa)})`; ctx.fillRect(0, 0, W, H); }
 
   if (state === "play") {
     text(`${score()}`, W - 24, 56, 34, "#fff", "right");
@@ -1731,7 +1808,7 @@ function draw() {
     ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(34, 46, 10, 0, 7); ctx.fill();
     text(`${coins * COIN_VALUE}`, 52, 54, 22, "#fff", "left");
     text(`${Math.floor(dist / 100)} m`, 24, 84, 16, "#e8dcc4", "left");
-    if (stage === "sea") drawSeaHp(); else drawChaseMeter();
+    if (stage !== "road") drawSeaHp(); else drawChaseMeter();
     drawWantedHud();
     // 일시정지 버튼
     { const b = PAUSE_BTN; ctx.fillStyle = "rgba(30,34,52,.85)"; rr(b.x, b.y, b.w, b.h, 8); ctx.fill(); ctx.strokeStyle = "#e8dcc4"; ctx.lineWidth = 1.5; ctx.stroke();
@@ -1772,13 +1849,13 @@ function draw() {
     text("공중제비  C      빠른 착지  ↓ · S", W / 2, 270, 18, "#fff");
     text("빠르게 D   느리게 A   동료 사격 F   일시정지 P", W / 2, 296, 18, "#fff");
     text("터치: 위쪽 = 점프 · 아래쪽 = 공중제비", W / 2, 322, 16, "#e8dcc4");
-    text("★ 별이 오를수록 헬기·장갑차·군대가 쫓아와요 → 보트 → 비행기로 탈출!", W / 2, 348, 16, "#8fb4ff");
+    text("★ 별이 오를수록 헬기·장갑차·군대가 쫓아와요 → 보트 → 비행기 → 전투기 피해 탈출!", W / 2, 348, 16, "#8fb4ff");
     if (Math.floor(t * 2) % 2 === 0) text("눌러서 시작", W / 2, 390, 26, "#ff8f6a");
     button(TITLE_SHOP_BTN, "🛒 상점 (B)", "#2f6fd6");
     drawBank(W - 24, 40);
   } else if (state === "over") {
     panel(W / 2 - 260, 120, 520, 330);
-    text(endReason === "escape" ? "✈ 비행기로 탈출 성공!" : endReason === "caught" ? (stage === "sea" ? "🚨 해경에게 잡혔어요!" : `🚨 ${COP_NAMES[copModel()]}에 잡혔어요!`) : endReason === "sunk" ? "🌊 보트가 부서졌어요!" : "앗, 부딪혔어요!", W / 2, 186, 36, endReason === "escape" ? "#7dffa8" : "#ff8f6a");
+    text(endReason === "escape" ? "✈ 전투기를 따돌리고 탈출 성공!" : endReason === "caught" ? (stage === "sea" ? "🚨 해경에게 잡혔어요!" : `🚨 ${COP_NAMES[copModel()]}에 잡혔어요!`) : endReason === "downed" ? "💥 비행기가 격추됐어요!" : endReason === "sunk" ? "🌊 보트가 부서졌어요!" : "앗, 부딪혔어요!", W / 2, 186, 36, endReason === "escape" ? "#7dffa8" : "#ff8f6a");
     text(`점수 ${score()}`, W / 2, 238, 30, "#fff");
     text(`${Math.floor(dist / 100)} m · +${coins * COIN_VALUE}코인 (지갑 ${bank}코인)`, W / 2, 272, 18, "#e8dcc4");
     text(score() >= best && best > 0 ? "★ 새 최고 기록! ★" : `최고 기록 ${best}`, W / 2, 306, 20, "#ffd23f");
