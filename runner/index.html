@@ -94,7 +94,11 @@ const mate = { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 };
 let mateShots = [];
 const MATE_BTN = { x: 960 - 250, y: 440, w: 110, h: 70 };
 function mateGun() { return { x: P.x - 76, y: P.y - 62 }; }   // 짐칸 동료의 총구
-function copCenter() { return { x: P.x - cop.shown, y: GROUND - cop.hop - 38 }; }
+// 동료가 겨누는 곳: 도로에서는 추격 차량, 바다에서는 해군 전투함
+function copCenter() {
+  if (stage === "sea") { const w = foePos("warship"); return { x: w.x + 100, y: GROUND - 50 }; }
+  return { x: P.x - cop.shown, y: GROUND - cop.hop - 38 };
+}
 function mateFire() {
   if (state !== "play" || paused || mate.cd > 0) return;
   mate.cd = MATE.COOLDOWN; mate.flash = 0.08; mate.pose = 0.5;
@@ -122,6 +126,11 @@ function updateMate(dt) {
       cop.aim = 0; cop.shootIn = Math.max(cop.shootIn, MATE.STUN);       // 조준 중이었다면 사격 취소
       burst(b.x, b.y, "#ffe08a", 12, 220);
       if (broke) { popups.push({ x: c.x, y: c.y - 60, txt: "사격 저지!", life: 0.8 }); sfx(700, 0.08, "square", 1100); }
+      // 바다: 전투함이 함포를 겨누는 중에 맞히면 포격 취소
+      if (stage === "sea" && atk && atk.k === "warship" && atk.aim > 0) {
+        atk = null; atkIn = 1.5;
+        popups.push({ x: Math.max(90, c.x), y: c.y - 60, txt: "포격 저지!", life: 0.9 }); sfx(700, 0.08, "square", 1100);
+      }
     }
   }
   mateShots = mateShots.filter(b => !b.done && b.x > -60 && b.y > -40 && b.y < H + 40);
@@ -138,7 +147,7 @@ function explodeDrum(o) {
   shake = Math.max(shake, 12); flash = Math.max(flash, 0.25);
   sfx(90, 0.6, "sawtooth", 30); sfx(60, 0.5, "square", 25);
   const c = copCenter();
-  if (Math.abs(c.x - x) < BOOM.R) {
+  if (stage !== "sea" && Math.abs(c.x - x) < BOOM.R) {
     cop.gap = Math.min(CHASE.MAX, cop.gap + BOOM.PUSH);
     cop.aim = 0; cop.shootIn = Math.max(cop.shootIn, BOOM.STUN);
     popups.push({ x: Math.max(90, c.x), y: c.y - 70, txt: "경찰차 휘청!", life: 1.1 });   // 화면 왼쪽 끝에 잘리지 않게
@@ -385,7 +394,7 @@ function update(dt) {
   updateMate(dt);
   updateWanted(dt);                         // 수배 별 · 추가 추격자 · 항구/바다
   if (state !== "play") return;
-  if (cop.shown <= CHASE.CATCH && portT <= 0) return gameOver("caught");      // 경찰차가 실제로 따라붙어야 잡힘
+  if (stage !== "sea" && cop.shown <= CHASE.CATCH && portT <= 0) return gameOver("caught");      // 경찰차가 실제로 따라붙어야 잡힘
   obstacles = obstacles.filter(o => o.x > -200);
 
   const mr = magnetR();
@@ -430,7 +439,7 @@ function updateSign(o, dt) {
 }
 // 경찰 사격
 // 경찰은 거리와 상관없이 계속 쏨 (최대 거리에서도 경찰차 앞부분과 총구는 화면에 보임)
-function copCanShoot() { return !P.dead; }
+function copCanShoot() { return !P.dead && stage !== "sea"; }     // 바다에는 해경선이 없음
 function copGun() {           // 창문 밖으로 내민 총구 위치 (게임 좌표). 장갑차는 포탑 끝
   const x = P.x - cop.shown, y = GROUND - cop.hop;
   if (copArmored()) return { x: x + 60, y: y - 76 };
@@ -490,6 +499,8 @@ function updateShooting(dt, pb) {
 }
 // 다침(장애물·총알 공통): 바로 끝나지 않고 속도가 줄며, 그 사이 경찰차가 따라붙음
 function hurt(x, y, label) {
+  // 바다: 추격 차량이 없는 대신 보트 내구도가 줄고, 다 닳으면 가라앉음
+  if (stage === "sea") { seaHp--; if (seaHp <= 0) { burst(P.x, GROUND - 20, "#9fd4ff", 30, 260); return gameOver("sunk"); } }
   P.hurt = CHASE.HURT_TIME;
   cop.gap -= bumperHit();
   speed = Math.max(380, speed * 0.85);
@@ -522,7 +533,7 @@ function updateCop(dt) {
   cop.hop += (hop - cop.hop) * Math.min(1, dt * 12);
   // 가까워지면 사이렌 소리
   cop.sirenIn -= dt;
-  if (cop.shown < 190 && cop.sirenIn <= 0 && copModel() !== "army") { sfx(960, 0.22, "square", 720); cop.sirenIn = 0.5; }
+  if (cop.shown < 190 && cop.sirenIn <= 0 && copModel() !== "army" && stage !== "sea") { sfx(960, 0.22, "square", 720); cop.sirenIn = 0.5; }
 }
 function updateFx(dt) {
   for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 600 * dt; p.life -= dt; }
@@ -636,10 +647,19 @@ function enterSea() {
   for (const k in foes) { foes[k].on = false; foes[k].e = 0; }
   foes.warship.on = foes.sub.on = true;
   cop.gap = cop.shown = CHASE.START; cop.aim = 0; cop.shootIn = 3; cop.hop = 0;
+  seaHp = SEA_HP;
   Object.assign(P, { y: GROUND, vy: 0, onGround: true, jumps: 0, roll: 0, rollCd: 0, hurt: 0 });
   spawnIn = 1.6; coinIn = 1;
-  showBanner("🚤 바다로 탈출! 해경 · 전투함 · 잠수함이 쫓아와요", 3.2);
+  showBanner("🚤 바다로 탈출! 전투함 · 잠수함 공격을 3번까지 버텨요", 3.2);
   sfx(300, 0.3, "triangle", 600);
+}
+// 바다 보트 내구도 (해경선이 없는 대신 이만큼 맞으면 침몰)
+const SEA_HP = 3;
+let seaHp = SEA_HP;
+function drawSeaHp() {
+  text("보트 내구도", W / 2, 24, 14, "#e8dcc4");
+  for (let i = 0; i < SEA_HP; i++) text("♥", W / 2 - 30 + i * 30, 52, 26, i < seaHp ? "#ff4a5a" : "rgba(255,255,255,.2)");
+  if (seaHp === 1 && Math.floor(t * 3) % 2 === 0) text("한 번만 더 맞으면 가라앉아요!", W / 2, 80, 18, "#ff6a6a");
 }
 const ESCAPE_BONUS = 20;            // 탈출 성공 보너스 동전 개수 (×25코인)
 function winGame() {
@@ -1341,7 +1361,7 @@ function drawPlayer() {
 
 // 쫓아오는 경찰차: 흰·검정 차체, 지붕 경광등, 창문 안에 경찰
 function drawCop() {
-  if (stage === "sea") return drawPatrolBoat();
+  if (stage === "sea") { cop.lamp = cop.siren = null; return; }     // 바다에는 해경선 없음
   const x = P.x - cop.shown;
   cop.lamp = null; cop.siren = null;
   if (x < -90) return;
@@ -1641,7 +1661,7 @@ function draw() {
     ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(34, 46, 10, 0, 7); ctx.fill();
     text(`${coins * COIN_VALUE}`, 52, 54, 22, "#fff", "left");
     text(`${Math.floor(dist / 100)} m`, 24, 84, 16, "#e8dcc4", "left");
-    drawChaseMeter();
+    if (stage === "sea") drawSeaHp(); else drawChaseMeter();
     drawWantedHud();
     // 일시정지 버튼
     { const b = PAUSE_BTN; ctx.fillStyle = "rgba(30,34,52,.85)"; rr(b.x, b.y, b.w, b.h, 8); ctx.fill(); ctx.strokeStyle = "#e8dcc4"; ctx.lineWidth = 1.5; ctx.stroke();
@@ -1686,7 +1706,7 @@ function draw() {
     drawBank(W - 24, 40);
   } else if (state === "over") {
     panel(W / 2 - 260, 120, 520, 330);
-    text(endReason === "escape" ? "🎉 바다로 탈출 성공!" : endReason === "caught" ? (stage === "sea" ? "🚨 해경에게 잡혔어요!" : `🚨 ${COP_NAMES[copModel()]}에 잡혔어요!`) : "앗, 부딪혔어요!", W / 2, 186, 36, endReason === "escape" ? "#7dffa8" : "#ff8f6a");
+    text(endReason === "escape" ? "🎉 바다로 탈출 성공!" : endReason === "caught" ? (stage === "sea" ? "🚨 해경에게 잡혔어요!" : `🚨 ${COP_NAMES[copModel()]}에 잡혔어요!`) : endReason === "sunk" ? "🌊 보트가 부서졌어요!" : "앗, 부딪혔어요!", W / 2, 186, 36, endReason === "escape" ? "#7dffa8" : "#ff8f6a");
     text(`점수 ${score()}`, W / 2, 238, 30, "#fff");
     text(`${Math.floor(dist / 100)} m · +${coins * COIN_VALUE}코인 (지갑 ${bank}코인)`, W / 2, 272, 18, "#e8dcc4");
     text(score() >= best && best > 0 ? "★ 새 최고 기록! ★" : `최고 기록 ${best}`, W / 2, 306, 20, "#ffd23f");
