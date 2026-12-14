@@ -82,10 +82,12 @@ const bumperHit = () => CHASE.HIT - lv("bumper") * 10;
 const magnetR = () => lv("magnet") ? 60 + lv("magnet") * 30 : 0;
 // 가속/감속(D/A)과 일시정지
 const FAST_MUL = 1.35, SLOW_MUL = 0.75, SLOW_MIN = 340, SLOW_CLOSE = 30, FAST_OPEN = 8;
-const held = { d: false, a: false, f: false };
+const held = { d: false, a: false, f: false, w: false, s: false };
+// S: 브레이크 → 멈춘 뒤 후진. 멈추거나 뒤로 가면 추격자가 빠르게 따라붙음
+const BRAKE = 1100, REV_MAX = 200, REV_ACC = 320, GAS_ACC = 700, STOP_CLOSE = 35;
 let throttle = 1, vNow = 380, paused = false;
 const PAUSE_BTN = { x: 960 / 2 + 146, y: 18, w: 40, h: 36 };
-function togglePause() { if (state !== "play") return; paused = !paused; held.d = held.a = held.f = false; }
+function togglePause() { if (state !== "play") return; paused = !paused; held.d = held.a = held.f = held.w = held.s = false; }
 // 뒷자리 동료: F를 누르면 뒤창으로 몸을 내밀어 경찰차를 쏨. 맞으면 경찰차가 밀려나고 조준이 끊김
 // 총알은 무한, 연사 간격만 COOLDOWN초
 // 연발: F를 누르고 있으면 COOLDOWN마다 계속 발사. 연발이라 한 발 효과(PUSH)는 작게
@@ -228,11 +230,12 @@ addEventListener("keydown", e => {
   if (e.code === "KeyV" && !e.repeat) return toggleView();          // 1인칭 ↔ 옆 시점
   if ((e.code === "KeyP" || e.code === "Escape") && !e.repeat) { e.preventDefault(); return togglePause(); }
   if (e.code === "KeyD" || e.code === "ArrowRight") { e.preventDefault(); held.d = true; return; }
+  if (e.code === "KeyW") { e.preventDefault(); held.w = true; return; }          // W = 앞으로(가속)
+  if (e.code === "KeyS") { e.preventDefault(); held.s = true; return; }          // S = 멈춤 → 후진
   if (e.code === "KeyA" || e.code === "ArrowLeft") { e.preventDefault(); held.a = true; return; }
   if (paused) return;                       // 일시정지 중엔 다른 조작 막음
-  if (["Space", "ArrowUp", "KeyW"].includes(e.code)) { e.preventDefault(); if (!e.repeat) jump(); }
-  else if (["ArrowDown", "KeyS"].includes(e.code)) { e.preventDefault(); dive(); }
-  else if (e.code === "KeyC") { e.preventDefault(); if (!e.repeat) roll(); }
+  if (["Space", "ArrowUp"].includes(e.code)) { e.preventDefault(); if (!e.repeat) jump(); }
+  else if (e.code === "ArrowDown") { e.preventDefault(); dive(); }
   else if (e.code === "KeyX") { e.preventDefault(); if (!e.repeat) nitro(); }
   else if (e.code === "KeyF") { e.preventDefault(); held.f = true; if (!e.repeat) mateFire(); }
   else if (e.code === "KeyB" && !e.repeat) openShop();
@@ -242,9 +245,11 @@ addEventListener("keyup", e => {
   if (e.code === "KeyF") held.f = false;
   if (e.code === "KeyD" || e.code === "ArrowRight") held.d = false;
   if (e.code === "KeyA" || e.code === "ArrowLeft") held.a = false;
+  if (e.code === "KeyW") held.w = false;
+  if (e.code === "KeyS") held.s = false;
 });
 // 다른 창으로 가면 자동 일시정지
-addEventListener("blur", () => { held.d = held.a = held.f = false; if (state === "play" && !paused) paused = true; });
+addEventListener("blur", () => { held.d = held.a = held.f = held.w = held.s = false; if (state === "play" && !paused) paused = true; });
 for (const ev of ["pointerup", "pointercancel", "pointerleave"]) cv.addEventListener(ev, () => { held.f = false; });
 cv.addEventListener("pointerdown", e => {
   e.preventDefault();
@@ -265,7 +270,7 @@ cv.addEventListener("pointerdown", e => {
   if (state === "title" && inBtn(TITLE_SHOP_BTN, x, y)) return openShop();
   if (state === "play" && nitroLeft > 0 && inBtn(NITRO_BTN, x, y)) return nitro();
   if (state === "play" && inBtn(MATE_BTN, x, y)) { held.f = true; return mateFire(); }   // 누르고 있으면 연발
-  if (state === "play" && y > H * 0.55) roll(); else jump();
+  jump();                                    // 화면을 누르면 점프 (구르기는 없앰)
 });
 
 // ---------------------------------------------------------------- 소리 (간단한 합성음)
@@ -301,8 +306,8 @@ function spawn() {
   if (stage === "road" && foes.heli.e >= 1 && Math.random() < 0.35 && !obstacles.some(o => !o.broken && o.x + o.w > P.x - 100)) {
     const hp = foePos("heli");
     // 땅에 닿은 뒤 최소 0.95초 뒤에 내 차에 닿도록 떨어질 자리를 속도에 맞춰 정함 (빠를수록 더 앞쪽)
-    const DROP = 0.55, landX = P.x + 60 + vNow * 0.95;
-    obstacles.push({ k: "fire", x: landX + vNow * DROP, y: GROUND - 28, w: 60, h: 28, ph: 0, drop: DROP, dropMax: DROP, y0: hp.y + 24 });
+    const vb = Math.max(vNow, 380), DROP = 0.55, landX = P.x + 60 + vb * 0.95;
+    obstacles.push({ k: "fire", x: landX + vb * DROP, y: GROUND - 28, w: 60, h: 28, ph: 0, drop: DROP, dropMax: DROP, y0: hp.y + 24 });
     sfx(900, 0.5, "sine", 300);
     spawnIn = Math.max(1.1, 900 / speed); return;
   }
@@ -356,11 +361,16 @@ function update(dt) {
   speed = Math.min(900, speed + dt * 9);
   if (P.boost > 0) P.boost -= dt;
   // D = 빠르게, A = 느리게 (느리게 가면 경찰차가 따라붙고, 빠르게 가면 멀어짐)
-  throttle = held.d && !held.a ? FAST_MUL : held.a && !held.d ? SLOW_MUL : 1;
+  const gas = held.d || held.w;
+  throttle = held.s ? 0 : gas && !held.a ? FAST_MUL : held.a && !gas ? SLOW_MUL : 1;
   let v = speed * throttle * (P.boost > 0 ? NITRO_MUL : 1);    // 니트로 중엔 화면이 더 빨리 흐름
   if (throttle < 1) v = Math.max(SLOW_MIN, v);            // 너무 느리면 점프로 장애물을 못 넘으므로 하한
+  if (held.s) v = dist > 0 ? -REV_MAX : 0;                // 브레이크를 밟으면 멈췄다가 뒤로
+  // 목표 속도로 바뀜: 브레이크·후진·다시 출발은 서서히, 그 밖(빠르게/느리게)은 바로
+  if (v < vNow) v = held.s ? Math.max(v, vNow - (vNow > 0 ? BRAKE : REV_ACC) * dt) : v;
+  else if (vNow < SLOW_MIN) v = Math.min(v, vNow + GAS_ACC * dt);
   vNow = v;
-  dist += v * dt;
+  dist = Math.max(0, dist + v * dt);
 
   // 내 차
   P.vy += GRAV * dt;
@@ -375,8 +385,9 @@ function update(dt) {
   P.run += dt * speed / 40;
 
   // 생성
-  spawnIn -= dt; if (spawnIn <= 0) spawn();
-  coinIn -= dt; if (coinIn <= 0) spawnCoins();
+  const flow = v >= SLOW_MIN ? 1 : Math.max(0, v / SLOW_MIN);    // 멈추거나 뒤로 가면 새 장애물·동전이 안 나옴
+  spawnIn -= dt * flow; if (spawnIn <= 0) spawn();
+  coinIn -= dt * flow; if (coinIn <= 0) spawnCoins();
 
   const pb = playerBox();
   for (const o of obstacles) {
@@ -426,7 +437,7 @@ function update(dt) {
 // 도로 표지판: 차가 다가오면 고정 줄이 끊어져 떨어지고, 도로에 부딪히면 잔해가 됨
 const SIGN_FALL_G = 2400, SIGN_DEBRIS_H = 34;
 function updateSign(o, dt) {
-  if (!o.fall && o.x - P.x < vNow * 0.95) {
+  if (!o.fall && o.x - P.x < Math.max(vNow, 380) * 0.95) {
     o.fall = 1; o.vy = 0;
     sfx(140, 0.35, "sawtooth", 90);                      // 끼익
     for (let i = 0; i < 6; i++) particles.push({ x: o.x + o.w / 2 + (Math.random() - 0.5) * 40, y: 50, vx: (Math.random() - 0.5) * 60, vy: 0, life: 0.6, col: "#ffd36a" });
@@ -478,7 +489,7 @@ function updateShooting(dt, pb) {
       const arrive = SHOOT.AIM + Math.hypot(tg.x - g.x, tg.y - g.y) / SHOOT.BULLET_SPEED;
       const busy = obstacles.some(o => {
         if (o.broken) return false;
-        const tc = (o.x + o.w / 2 - P.x) / vNow;      // 그 장애물이 내 차 위치에 오는 시간
+        const tc = (o.x + o.w / 2 - P.x) / Math.max(vNow, 300);      // 그 장애물이 내 차 위치에 오는 시간
         return tc > -0.4 && Math.abs(tc - arrive) < 0.9;
       });
       if (busy) cop.shootIn = 0.2;
@@ -520,12 +531,13 @@ function crash(o) {
 // 경찰차: 거리 회복, 화면에 보이는 거리는 부드럽게 따라감, 장애물 앞에서 점프해서 넘어감
 function updateCop(dt) {
   if (P.hurt <= 0) cop.gap = Math.min(CHASE.MAX, cop.gap + engineRecover() * dt);
-  if (throttle < 1) cop.gap -= SLOW_CLOSE * dt;                                   // 느리게 가면 경찰차가 다가옴
+  if (vNow < SLOW_MIN) cop.gap -= (STOP_CLOSE + Math.max(0, -vNow) * 0.25) * dt;   // 멈추거나 뒤로 가면 빠르게 다가옴
+  else if (throttle < 1) cop.gap -= SLOW_CLOSE * dt;                              // 느리게 가면 경찰차가 다가옴
   else if (throttle > 1 && P.hurt <= 0) cop.gap = Math.min(CHASE.MAX, cop.gap + FAST_OPEN * dt);
   // 실제 거리는 목표 거리를 천천히 따라감: 다가올 땐 최대 CLOSE_SPEED, 멀어질 땐 최대 OPEN_SPEED(엔진 업그레이드로 빨라짐, 니트로 중엔 2배)
   const diff = cop.gap - cop.shown;
   const open = engineOpen() * (P.boost > 0 ? 2 : 1);
-  cop.shown += diff < 0 ? Math.max(diff, -CHASE.CLOSE_SPEED * dt) : Math.min(diff, open * dt);
+  cop.shown += diff < 0 ? Math.max(diff, -(CHASE.CLOSE_SPEED + Math.max(0, -vNow) * 0.3) * dt) : Math.min(diff, open * dt);
   cop.run += dt * speed / 40;
   const cx = P.x - cop.shown;
   let hop = 0;
@@ -830,7 +842,7 @@ function updateAttack(dt) {
   // 도착할 무렵(앞뒤 0.9초) 넘어야 할 장애물이 있으면 쏘지 않고 잠시 기다림
   const busy = obstacles.some(o => {
     if (o.broken) return false;
-    const tc = (o.x + o.w / 2 - P.x) / vNow;
+    const tc = (o.x + o.w / 2 - P.x) / Math.max(vNow, 300);
     return tc > -0.4 && Math.abs(tc - arrive) < 0.9;
   });
   if (busy) { atkIn = 0.2; return; }
@@ -2258,7 +2270,7 @@ function fpTruckCab() {
   ctx.fillStyle = "#15161d";                                           // 계기판
   ctx.beginPath(); ctx.moveTo(-120, 478); ctx.quadraticCurveTo(480, 452, W + 120, 478); ctx.lineTo(W + 120, H + 120); ctx.lineTo(-120, H + 120); ctx.fill();
   ctx.strokeStyle = "rgba(255,255,255,.08)"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-120, 478); ctx.quadraticCurveTo(480, 452, W + 120, 478); ctx.stroke();
-  fpGauge(250, 506, 26, vNow / 1300, `${Math.round(vNow / 6)}`);
+  fpGauge(250, 506, 26, Math.abs(vNow) / 1300, vNow < 0 ? "R" : `${Math.round(vNow / 6)}`);
   fpGauge(560, 506, 20, 0.6 + Math.sin(t * 9) * 0.02);
   ctx.fillStyle = "#0d1a24"; rr(610, 488, 120, 40, 6); ctx.fill();    // 가운데 화면: 별 단계
   text("★".repeat(stage === "road" ? stars : 5), 670, 516, 16, "#ffd23f");
@@ -2414,7 +2426,7 @@ function draw() {
     // 일시정지 버튼
     { const b = PAUSE_BTN; ctx.fillStyle = "rgba(30,34,52,.85)"; rr(b.x, b.y, b.w, b.h, 8); ctx.fill(); ctx.strokeStyle = "#e8dcc4"; ctx.lineWidth = 1.5; ctx.stroke();
       ctx.fillStyle = "#fff"; ctx.fillRect(b.x + 13, b.y + 10, 5, 16); ctx.fillRect(b.x + 23, b.y + 10, 5, 16); }
-    if (throttle !== 1 && !paused) text(throttle > 1 ? "▶▶ 빠르게" : "◀ 느리게 (경찰 접근!)", W / 2, fpView ? 190 : 82, 16, throttle > 1 ? "#7fd4ff" : "#ff8f6a");
+    if (throttle !== 1 && !paused) text(held.s ? (vNow < 0 ? "◀◀ 후진 중 (추격자가 바짝 붙어요!)" : "■ 브레이크") : throttle > 1 ? "▶▶ 빠르게" : "◀ 느리게 (경찰 접근!)", W / 2, fpView ? 190 : 82, 16, throttle > 1 ? "#7fd4ff" : "#ff8f6a");
     if (paused) {
       ctx.fillStyle = "rgba(0,0,0,.5)"; ctx.fillRect(0, 0, W, H);
       panel(W / 2 - 200, 180, 400, 160);
@@ -2446,10 +2458,10 @@ function draw() {
     panel(W / 2 - 280, 90, 560, 320);
     text("한밤의 도로 추격전", W / 2, 160, 44, "#ffd23f");
     text("경찰차를 따돌리고 끝까지 달려라!", W / 2, 198, 20, "#f6efe2");
-    text("점프  Space · ↑ · W   (공중에서 한 번 더)", W / 2, 244, 18, "#fff");
-    text("공중제비  C      빠른 착지  ↓ · S", W / 2, 270, 18, "#fff");
-    text("빠르게 D   느리게 A   동료 사격 F   일시정지 P", W / 2, 296, 18, "#fff");
-    text("터치: 위쪽 = 점프 · 아래쪽 = 공중제비   🪞 룸미러로 뒤를 보세요 · 시점 바꾸기 V", W / 2, 322, 16, "#e8dcc4");
+    text("앞으로 W   멈춤 · 후진 S   점프 Space · ↑ (공중에서 한 번 더)", W / 2, 244, 18, "#fff");
+    text("빠르게 D   느리게 A   빠른 착지 ↓", W / 2, 270, 18, "#fff");
+    text("동료 사격 F   니트로 X   일시정지 P   시점 V", W / 2, 296, 18, "#fff");
+    text("터치: 화면을 누르면 점프   🪞 룸미러로 뒤를 보세요", W / 2, 322, 16, "#e8dcc4");
     text("★ 별이 오를수록 헬기·장갑차·군대가 쫓아와요 → 보트 → 비행기 → 전투기 피해 탈출!", W / 2, 348, 16, "#8fb4ff");
     if (Math.floor(t * 2) % 2 === 0) text("눌러서 시작", W / 2, 390, 26, "#ff8f6a");
     button(TITLE_SHOP_BTN, "🛒 상점 (B)", "#2f6fd6");
