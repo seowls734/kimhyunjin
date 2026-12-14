@@ -640,7 +640,7 @@ function hurt(x, y, label) {
     burst(x, y, "#c9ced8", 16, 260); popups.push({ x: P.x, y: P.y - 90, txt: "🛡 장갑판이 막았어요!", life: 1 });
     sfx(1500, 0.1, "square", 600); return;
   }
-  if (stage !== "road") { seaHp--; if (seaHp <= 0) { burst(P.x, GROUND - 20, "#9fd4ff", 30, 260); return gameOver(stage === "air" ? "downed" : "sunk"); } }
+  // 보트·비행기는 생명이 무한: 맞아도 흔들리기만 하고 끝나지 않음
   P.hurt = CHASE.HURT_TIME;
   cop.gap -= bumperHit();
   speed = Math.max(380, speed * 0.85);
@@ -799,7 +799,7 @@ function enterSea() {
   seaHp = SEA_HP;
   Object.assign(P, { y: GROUND, vy: 0, onGround: true, jumps: 0, roll: 0, rollCd: 0, hurt: 0 });
   spawnIn = 1.6; coinIn = 1;
-  showBanner("🚤 바다로 탈출! 전투함 · 잠수함 공격을 3번까지 버텨요", 3.2);
+  showBanner("🚤 바다로 탈출! 보트는 생명 무한 · 끝까지 달려요", 3.2);
   sfx(300, 0.3, "triangle", 600);
 }
 // 바다 보트 내구도 (해경선이 없는 대신 이만큼 맞으면 침몰)
@@ -808,8 +808,7 @@ let seaHp = SEA_HP;
 function drawSeaHp() {
   const oy = (fpView ? 112 : 0);
   text(stage === "air" ? "비행기 내구도" : "보트 내구도", W / 2, 24 + oy, 14, "#e8dcc4");
-  for (let i = 0; i < SEA_HP; i++) text("♥", W / 2 - 30 + i * 30, 52 + oy, 26, i < seaHp ? "#ff4a5a" : "rgba(255,255,255,.2)");
-  if (seaHp === 1 && Math.floor(t * 3) % 2 === 0) text(stage === "air" ? "한 번만 더 맞으면 추락해요!" : "한 번만 더 맞으면 가라앉아요!", W / 2, 80 + oy, 18, "#ff6a6a");
+  text("♥ ∞", W / 2, 54 + oy, 28, "#ff4a5a");                         // 생명 무한
 }
 const ESCAPE_BONUS = 20;            // 탈출 성공 보너스 동전 개수 (×25코인)
 // ---------------------------------------------------------------- 마지막: 수상 비행기를 타고 탈출 (짧은 장면)
