@@ -53,11 +53,121 @@ let endReason = "";
 // ---------------------------------------------------------------- 상점: 길에서 주운 동전으로 업그레이드
 // bank = 모아 둔 동전(판이 끝나면 이번 판 동전이 더해짐). 업그레이드 단계는 저장됨
 let bank = +(store.get("roadBank") || 0);
+// ---------------------------------------------------------------- 상점: 동료 총 · 차량 강화 (단계를 살 때마다 다음 것으로 바뀜)
+const GUNS = [
+  { name: "권총",       cd: 0.12, push: 7,  stun: 0.8, spd: 1100, snd: 1100 },
+  { name: "UZI",        cd: 0.07, push: 6,  stun: 0.8, spd: 1200, snd: 1300 },
+  { name: "AK47",       cd: 0.10, push: 12, stun: 1.0, spd: 1300, snd: 800 },
+  { name: "M60 기관총", cd: 0.06, push: 12, stun: 1.1, spd: 1300, snd: 700 },
+  { name: "RPG",        cd: 0.85, push: 75, stun: 2.4, spd: 760,  snd: 150, rpg: true },   // 맞으면 폭발 + 날아오던 공격까지 취소
+];
+const CARS = [
+  { name: "소형 트럭",   hit: 0,  plates: 0 },
+  { name: "승용차",      hit: 12, plates: 0 },
+  { name: "장갑차",      hit: 25, plates: 1 },
+  { name: "장갑차 강화", hit: 35, plates: 2 },
+  { name: "장갑차 2강",  hit: 45, plates: 3 },
+];
+const gun = () => GUNS[Math.min(lv("gun"), GUNS.length - 1)];
+const car = () => CARS[Math.min(lv("car"), CARS.length - 1)];
+const armored = () => lv("car") >= 2;
+let plates = 0;                  // 이번 판 남은 장갑판: 도로에서 맞으면 장갑판이 대신 깨짐
+// 동료 위치 높이: 승용차는 선루프, 장갑차는 위 해치로 몸을 내밂
+const mateDy = () => stage !== "road" ? 0 : lv("car") >= 2 ? -30 : lv("car") === 1 ? -12 : 0;
+// 동료 총 그림 (원점 = 손잡이, 총구는 +x 방향)
+function drawGunShape(g = gun()) {
+  const n = g.name;
+  if (g.rpg) {
+    ctx.fillStyle = "#4c5a34"; ctx.fillRect(-14, -5, 46, 9);
+    ctx.fillStyle = "#3a4428"; ctx.beginPath(); ctx.moveTo(32, -9); ctx.lineTo(46, -1); ctx.lineTo(32, 8); ctx.fill();   // 탄두
+    ctx.fillStyle = "#2a2d34"; ctx.fillRect(0, 3, 4, 7); ctx.fillRect(10, 3, 4, 6);
+  } else if (n === "M60 기관총") {
+    ctx.fillStyle = "#2a2d34"; ctx.fillRect(-6, -4, 42, 6); ctx.fillRect(36, -2, 6, 3);
+    ctx.fillStyle = "#6b4a2a"; ctx.fillRect(-14, -4, 10, 7);
+    ctx.fillStyle = "#c9a640"; for (let i = 0; i < 4; i++) ctx.fillRect(4 + i * 3, 2, 2, 7);   // 탄띠
+    ctx.strokeStyle = "#2a2d34"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(28, 2); ctx.lineTo(24, 10); ctx.moveTo(28, 2); ctx.lineTo(32, 10); ctx.stroke();
+  } else if (n === "AK47") {
+    ctx.fillStyle = "#2a2d34"; ctx.fillRect(-2, -4, 34, 5); ctx.fillRect(32, -3, 6, 2);
+    ctx.fillStyle = "#8a5a2a"; ctx.fillRect(-14, -4, 12, 7); ctx.fillRect(18, -4, 10, 5);
+    ctx.fillStyle = "#2a2d34"; ctx.beginPath(); ctx.moveTo(8, 1); ctx.quadraticCurveTo(14, 8, 10, 12); ctx.lineTo(6, 11); ctx.quadraticCurveTo(8, 6, 4, 1); ctx.fill();   // 휜 탄창
+  } else if (n === "UZI") {
+    ctx.fillStyle = "#2a2d34"; ctx.fillRect(-2, -4, 20, 6); ctx.fillRect(2, 2, 5, 10); ctx.fillRect(18, -3, 4, 3);
+  } else { ctx.fillStyle = "#2a2d34"; ctx.fillRect(0, -4, 15, 5); ctx.fillRect(0, 0, 5, 7); }
+}
+// 동료 몸 (뒤를 보고 앉음: 초록 두건 + 선글라스) + 쏠 때 뻗은 팔과 총
+function drawMate(tilt, dy) {
+  const out = mate.pose > 0 ? -4 : 0;
+  ctx.fillStyle = "#3a6ea8"; rr(-40 + out, -64 + dy, 16, 14, 4); ctx.fill();
+  ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(-32 + out, -71 + dy, 7, 0, 7); ctx.fill();
+  ctx.fillStyle = "#1d1b2a"; ctx.fillRect(-39 + out, -74 + dy, 8, 3);
+  ctx.fillStyle = "#3f9a5a"; rr(-40 + out, -80 + dy, 16, 6, 3); ctx.fill(); ctx.fillRect(-26 + out, -79 + dy, 5, 3);
+}
+function drawMateArm(tilt, dy) {
+  if (!(mate.pose > 0) || P.dead) return;
+  const out = mate.pose > 0 ? -4 : 0, g = mateGun(), c = copCenter();
+  ctx.save(); ctx.translate(-38 + out, -62 + dy); ctx.rotate(Math.atan2(c.y - g.y, c.x - g.x) - tilt);
+  ctx.fillStyle = "#3a6ea8"; rr(0, -4, 24, 8, 4); ctx.fill();
+  ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(24, 0, 4.5, 0, 7); ctx.fill();
+  ctx.translate(24, 0); drawGunShape();
+  ctx.restore();
+}
+// 승용차 · 장갑차 (옆 모습). 소형 트럭은 drawTruck
+function drawCar(tilt) {
+  const tier = lv("car"), spin = state === "title" ? t * 8 : P.run * 1.2, dy = mateDy();
+  const wheel = (wx, r) => {
+    ctx.save(); ctx.translate(wx, -r); ctx.rotate(spin);
+    ctx.fillStyle = "#121318"; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill();
+    ctx.fillStyle = "#8a909e"; ctx.beginPath(); ctx.arc(0, 0, r * 0.5, 0, 7); ctx.fill();
+    ctx.fillStyle = "#3a3d46"; ctx.fillRect(-1.5, -r * 0.5, 3, r); ctx.fillRect(-r * 0.5, -1.5, r, 3);
+    ctx.restore();
+  };
+  if (tier === 1) {                                                    // 파란 승용차
+    ctx.fillStyle = "#2a5fc0"; ctx.beginPath(); ctx.moveTo(-44, -40); ctx.lineTo(-30, -62); ctx.lineTo(14, -62); ctx.lineTo(32, -40); ctx.fill();
+    ctx.fillStyle = "#9fc3e8"; ctx.beginPath(); ctx.moveTo(-36, -42); ctx.lineTo(-27, -58); ctx.lineTo(-10, -58); ctx.lineTo(-10, -42); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-6, -42); ctx.lineTo(-6, -58); ctx.lineTo(12, -58); ctx.lineTo(26, -42); ctx.fill();
+    ctx.fillStyle = "#f3c9a0"; ctx.beginPath(); ctx.arc(6, -50, 6, 0, 7); ctx.fill();          // 운전자
+    ctx.fillStyle = "#7d5733"; rr(1, -59, 11, 6, 3); ctx.fill();
+    drawMate(tilt, dy);
+    ctx.fillStyle = "#2f6fd6"; rr(-62, -42, 124, 26, 9); ctx.fill();
+    ctx.fillStyle = "#1d3f86"; ctx.fillRect(-62, -24, 124, 5);
+    ctx.fillStyle = "#121318"; for (const wx of [-36, 36]) { ctx.beginPath(); ctx.arc(wx, -16, 16, Math.PI, 0); ctx.fill(); }
+    wheel(-36, 13); wheel(36, 13);
+    ctx.fillStyle = "#fff6cc"; rr(54, -38, 9, 7, 3); ctx.fill();
+    ctx.fillStyle = "#ff2b3a"; rr(-63, -38, 5, 9, 2); ctx.fill();
+  } else {                                                             // 장갑차 (강화할수록 장갑판이 늘어남)
+    const col = tier >= 3 ? "#3f4d31" : "#4a5a3a";
+    drawMate(tilt, dy);
+    ctx.fillStyle = "#2a3020"; rr(-44, -92, 26, 8, 3); ctx.fill();   // 열린 해치
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(-64, -20); ctx.lineTo(-62, -84); ctx.lineTo(30, -84); ctx.lineTo(62, -56); ctx.lineTo(66, -20); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#1a2030"; ctx.beginPath(); ctx.moveTo(26, -78); ctx.lineTo(52, -58); ctx.lineTo(40, -58); ctx.lineTo(18, -76); ctx.fill();   // 좁은 방탄창
+    ctx.fillStyle = "rgba(0,0,0,.25)"; for (let i = 0; i < 6; i++) ctx.fillRect(-56 + i * 18, -50, 12, 2);
+    ctx.fillStyle = "#c9ced8"; for (let i = 0; i < 7; i++) { ctx.beginPath(); ctx.arc(-56 + i * 18, -78, 1.6, 0, 7); ctx.fill(); }   // 리벳
+    if (tier >= 3) {                                                   // 강화: 옆 장갑판 + 앞 충각
+      ctx.fillStyle = "#2c3624"; rr(-60, -48, 118, 22, 4); ctx.fill();
+      ctx.fillStyle = "#8a909e"; ctx.beginPath(); ctx.moveTo(64, -40); ctx.lineTo(80, -32); ctx.lineTo(64, -26); ctx.lineTo(80, -20); ctx.lineTo(64, -16); ctx.fill();
+    }
+    if (tier >= 4) {                                                   // 2강: 노란 경고 줄무늬 + 금색 표시
+      ctx.save(); ctx.beginPath(); ctx.rect(-60, -48, 118, 6); ctx.clip();
+      for (let i = -64; i < 64; i += 12) { ctx.fillStyle = "#ffc23f"; ctx.beginPath(); ctx.moveTo(i, -42); ctx.lineTo(i + 6, -48); ctx.lineTo(i + 12, -48); ctx.lineTo(i + 6, -42); ctx.fill(); }
+      ctx.restore();
+      ctx.fillStyle = "#ffd23f"; ctx.font = "bold 12px sans-serif"; ctx.textAlign = "center"; ctx.fillText("2강", -2, -60);
+    } else { ctx.fillStyle = "#e8e4c8"; ctx.font = "bold 12px sans-serif"; ctx.textAlign = "center"; ctx.fillText("★", -2, -60); }
+    ctx.fillStyle = "#121318"; for (const wx of [-38, 38]) { ctx.beginPath(); ctx.arc(wx, -18, 19, Math.PI, 0); ctx.fill(); }
+    wheel(-38, 16); wheel(38, 16);
+    ctx.fillStyle = "#fff6cc"; rr(58, -46, 8, 7, 3); ctx.fill();
+    ctx.fillStyle = "#ff2b3a"; rr(-65, -50, 5, 9, 2); ctx.fill();
+  }
+  drawMateArm(tilt, dy);
+}
 const UPGRADES = [
   { id: "engine", name: "엔진 튜닝",   icon: "⚡", desc: "속도 높이기: 경찰차를 더 빨리 떼어 냄", max: 5, cost: lv => 30 + lv * 30 },
   { id: "nitro",  name: "니트로",      icon: "🔥", desc: "X 키: 2초간 질주(무적) · 단계당 1회",  max: 5, cost: lv => 40 + lv * 40 },
   { id: "bumper", name: "강철 범퍼",   icon: "🛡", desc: "부딪혀도 경찰차가 덜 따라붙음",       max: 5, cost: lv => 25 + lv * 25 },
   { id: "magnet", name: "동전 자석",   icon: "🧲", desc: "근처 동전을 끌어당김",                 max: 5, cost: lv => 20 + lv * 20 },
+  { id: "gun",    name: "동료 총",     icon: "🔫", tiers: GUNS.map(g => g.name), max: 4, cost: lv => [300, 700, 1300, 2500][lv],
+    desc: l => l >= 4 ? "지금: RPG (최고 단계)" : `지금: ${GUNS[l].name} → 다음: ${GUNS[l + 1].name}${l === 3 ? " (폭발 · 공격 취소)" : ""}` },
+  { id: "car",    name: "차량 강화",   icon: "🚙", tiers: CARS.map(c => c.name), max: 4, cost: lv => [400, 1000, 1800, 3000][lv],
+    desc: l => l >= 4 ? "지금: 장갑차 2강 (최고 단계)" : `지금: ${CARS[l].name} → 다음: ${CARS[l + 1].name}${CARS[l + 1].plates ? ` · 장갑판 ${CARS[l + 1].plates}장` : ""}` },
 ];
 const upg = (() => { try { return JSON.parse(store.get("roadUpgrades")) || {}; } catch (_) { return {}; } })();
 const lv = id => upg[id] || 0;
@@ -69,7 +179,7 @@ function buy(i) {
   if (bank < c) { shopMsg = `동전이 ${c - bank}개 모자라요`; shopMsgT = 1.2; return sfx(160, 0.12, "square"); }
   bank -= c; upg[u.id] = l + 1;
   store.set("roadBank", bank); store.set("roadUpgrades", JSON.stringify(upg));
-  shopMsg = `${u.name} ${l + 1}단계!`; shopMsgT = 1.2;
+  shopMsg = u.tiers ? `${u.tiers[l + 1]} 장착!` : `${u.name} ${l + 1}단계!`; shopMsgT = 1.2;
   sfx(660, 0.08, "square", 990); sfx(990, 0.12, "square", 1320);
 }
 let shopMsg = "", shopMsgT = 0, shopFrom = "title";
@@ -78,7 +188,7 @@ function closeShop() { state = shopFrom === "over" ? "over" : "title"; t = Math.
 // 업그레이드 효과
 const engineRecover = () => CHASE.RECOVER + lv("engine") * 5;
 const engineOpen = () => CHASE.OPEN_SPEED + lv("engine") * 8;
-const bumperHit = () => CHASE.HIT - lv("bumper") * 10;
+const bumperHit = () => Math.max(0, CHASE.HIT - lv("bumper") * 10 - car().hit);
 const magnetR = () => lv("magnet") ? 60 + lv("magnet") * 30 : 0;
 // 가속/감속(D/A)과 일시정지
 const FAST_MUL = 1.35, SLOW_MUL = 0.75, SLOW_MIN = 340, SLOW_CLOSE = 30, FAST_OPEN = 8;
@@ -95,7 +205,7 @@ const MATE = { MAG: 6, RELOAD: 4, COOLDOWN: 0.12, SPEED: 1100, PUSH: 7, STUN: 0.
 const mate = { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 };
 let mateShots = [];
 const MATE_BTN = { x: 960 - 250, y: 440, w: 110, h: 70 };
-function mateGun() { return { x: P.x - 76, y: P.y - 62 }; }   // 짐칸 동료의 총구
+function mateGun() { return { x: P.x - 76, y: P.y - 62 + mateDy() }; }   // 짐칸 동료의 총구
 // 동료가 겨누는 곳: 도로에서는 추격 차량, 바다에서는 해군 전투함
 function copCenter() {
   if (stage === "sea") { const w = foePos("warship"); return { x: w.x + 100, y: GROUND - 50 }; }
@@ -104,10 +214,12 @@ function copCenter() {
 }
 function mateFire() {
   if (state !== "play" || paused || mate.cd > 0) return;
-  mate.cd = MATE.COOLDOWN; mate.flash = 0.08; mate.pose = 0.5;
+  const G = gun();
+  mate.cd = G.cd; mate.flash = G.rpg ? 0.16 : 0.08; mate.pose = G.rpg ? 0.9 : 0.5;
   const g = mateGun(), c = copCenter(), d = Math.hypot(c.x - g.x, c.y - g.y) || 1;
-  mateShots.push({ x: g.x, y: g.y, vx: (c.x - g.x) / d * MATE.SPEED, vy: (c.y - g.y) / d * MATE.SPEED });
-  sfx(1100, 0.04, "square", 300); sfx(200, 0.06, "sawtooth", 80);
+  mateShots.push({ x: g.x, y: g.y, vx: (c.x - g.x) / d * G.spd, vy: (c.y - g.y) / d * G.spd, rpg: !!G.rpg });
+  if (G.rpg) { sfx(150, 0.35, "sawtooth", 60); sfx(500, 0.3, "triangle", 120); }
+  else { sfx(G.snd, 0.04, "square", 300); sfx(200, 0.06, "sawtooth", 80); }
 }
 function updateMate(dt) {
   if (mate.cd > 0) mate.cd -= dt;
@@ -124,9 +236,17 @@ function updateMate(dt) {
     if (drum) { b.done = true; explodeDrum(drum); continue; }
     if (hit(bb, box)) {
       b.done = true;
-      cop.gap = Math.min(CHASE.MAX, cop.gap + MATE.PUSH);
+      const G = b.rpg ? GUNS[4] : gun();
+      cop.gap = Math.min(CHASE.MAX + (b.rpg ? 40 : 0), cop.gap + G.push);
       const broke = cop.aim > 0;
-      cop.aim = 0; cop.shootIn = Math.max(cop.shootIn, MATE.STUN);       // 조준 중이었다면 사격 취소
+      cop.aim = 0; cop.shootIn = Math.max(cop.shootIn, G.stun);          // 조준 중이었다면 사격 취소
+      if (b.rpg) {                                                        // RPG: 폭발 + 지금 오는 공격(헬기·탱크·전투함·전투기)까지 취소
+        booms.push({ x: b.x, y: b.y, life: BOOM.LIFE });
+        burst(b.x, b.y, "#ff6a2a", 24, 360); shake = Math.max(shake, 10);
+        sfx(80, 0.5, "sawtooth", 30);
+        popups.push({ x: Math.max(90, c.x), y: c.y - 80, txt: "RPG 명중!", life: 1 });
+        if (atk) { atk = null; atkIn = 3; }
+      }
       burst(b.x, b.y, "#ffe08a", 12, 220);
       if (broke) { popups.push({ x: c.x, y: c.y - 60, txt: "사격 저지!", life: 0.8 }); sfx(700, 0.08, "square", 1100); }
       // 바다: 전투함이 함포를 겨누는 중에 맞히면 포격 취소
@@ -164,7 +284,7 @@ function reset() {
   obstacles = []; pickups = []; particles = []; popups = [];
   spawnIn = 1.2; coinIn = 0.6;
   Object.assign(P, { y: GROUND, vy: 0, jumps: 0, roll: 0, rollCd: 0, hurt: 0, run: 0, onGround: true, dead: false, boost: 0 });
-  nitroLeft = lv("nitro");
+  nitroLeft = lv("nitro"); plates = car().plates;
   paused = false; throttle = 1; vNow = speed; held.f = false;
   Object.assign(mate, { ammo: MATE.MAG, reload: 0, cd: 0, flash: 0, pose: 0 }); mateShots = []; booms = [];
   Object.assign(cop, { gap: CHASE.START, shown: CHASE.START, run: 0, hop: 0, sirenIn: 0, shootIn: SHOOT.FIRST, aim: 0, high: false });
@@ -216,14 +336,14 @@ const RETRY_BTN = { x: 960 / 2 - 230, y: 344, w: 220, h: 46 };
 const OVER_SHOP_BTN = { x: 960 / 2 + 10, y: 344, w: 220, h: 46 };
 const TITLE_SHOP_BTN = { x: 960 / 2 - 100, y: 424, w: 200, h: 44 };
 const NITRO_BTN = { x: 960 - 130, y: 440, w: 110, h: 70 };
-const SHOP_ROW = i => ({ x: 960 / 2 - 320, y: 128 + i * 70, w: 640, h: 60 });
-const SHOP_BUY = i => ({ x: 960 / 2 + 170, y: 128 + i * 70 + 10, w: 140, h: 40 });
-const SHOP_BACK = { x: 960 / 2 - 100, y: 424, w: 200, h: 44 };
+const SHOP_ROW = i => ({ x: 960 / 2 - 320, y: 122 + i * 56, w: 640, h: 50 });
+const SHOP_BUY = i => ({ x: 960 / 2 + 170, y: 122 + i * 56 + 6, w: 140, h: 38 });
+const SHOP_BACK = { x: 960 / 2 - 100, y: 462, w: 200, h: 40 };
 const inBtn = (b, x, y) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h;
 addEventListener("keydown", e => {
   if (state === "shop") {
     if (e.repeat) return;
-    if (/^Digit[1-4]$/.test(e.code)) buy(+e.code.slice(5) - 1);
+    if (/^Digit[1-6]$/.test(e.code)) buy(+e.code.slice(5) - 1);
     else if (["Escape", "KeyB", "Enter", "Backspace"].includes(e.code)) { e.preventDefault(); closeShop(); }
     return;
   }
@@ -515,6 +635,11 @@ function updateShooting(dt, pb) {
 // 다침(장애물·총알 공통): 바로 끝나지 않고 속도가 줄며, 그 사이 경찰차가 따라붙음
 function hurt(x, y, label) {
   // 바다: 추격 차량이 없는 대신 보트 내구도가 줄고, 다 닳으면 가라앉음
+  if (stage === "road" && plates > 0) {                // 장갑판이 대신 맞고 깨짐
+    plates--; P.hurt = 0.8; shake = Math.max(shake, 8); flash = 0.3;
+    burst(x, y, "#c9ced8", 16, 260); popups.push({ x: P.x, y: P.y - 90, txt: "🛡 장갑판이 막았어요!", life: 1 });
+    sfx(1500, 0.1, "square", 600); return;
+  }
   if (stage !== "road") { seaHp--; if (seaHp <= 0) { burst(P.x, GROUND - 20, "#9fd4ff", 30, 260); return gameOver(stage === "air" ? "downed" : "sunk"); } }
   P.hurt = CHASE.HURT_TIME;
   cop.gap -= bumperHit();
@@ -1042,7 +1167,7 @@ function drawBoat(tilt) {
     ctx.save(); ctx.translate(-38 + out, -56); ctx.rotate(Math.atan2(c.y - g.y, c.x - g.x) - tilt);
     ctx.fillStyle = "#3a6ea8"; rr(0, -4, 24, 8, 4); ctx.fill();
     ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(24, 0, 4.5, 0, 7); ctx.fill();
-    ctx.fillStyle = "#2a2d34"; ctx.fillRect(24, -4, 15, 5); ctx.fillRect(24, 0, 5, 7);
+    ctx.translate(24, 0); drawGunShape();
     ctx.restore();
   }
   if (state === "play" && P.onGround) for (let i = 0; i < 2; i++)                                  // 물보라
@@ -1486,7 +1611,7 @@ function drawTruck(tilt) {
     ctx.save(); ctx.translate(-38 + out, -62); ctx.rotate(ang);
     ctx.fillStyle = "#3a6ea8"; rr(0, -4, 24, 8, 4); ctx.fill();
     ctx.fillStyle = "#e9b98f"; ctx.beginPath(); ctx.arc(24, 0, 4.5, 0, 7); ctx.fill();
-    ctx.fillStyle = "#2a2d34"; ctx.fillRect(24, -4, 15, 5); ctx.fillRect(24, 0, 5, 7);          // 권총
+    ctx.translate(24, 0); drawGunShape();                                                        // 동료 총
     ctx.restore();
   }
 }
@@ -1503,7 +1628,7 @@ function drawPlayer() {
   else if (!P.onGround) tilt = Math.max(-0.18, Math.min(0.18, P.vy / 4000));
   else if (P.dead) tilt = 0.05;
   ctx.translate(0, -30); ctx.rotate(tilt); ctx.translate(0, 30 + (P.onGround && !P.dead ? Math.sin(P.run * 3) * 0.8 : 0));
-  if (stage === "air") drawPlaneBody(true, true); else if (stage === "sea") drawBoat(tilt); else drawTruck(tilt);
+  if (stage === "air") drawPlaneBody(true, true); else if (stage === "sea") drawBoat(tilt); else if (lv("car") > 0) drawCar(tilt); else drawTruck(tilt);
   if (P.dead) {   // 연기
     ctx.fillStyle = "rgba(120,120,130,.5)";
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(40 + i * 8, -60 - i * 14 - (t * 30) % 14, 8 + i * 3, 0, 7); ctx.fill(); }
@@ -1620,6 +1745,13 @@ function drawMateShots() {
   }
   for (const b of mateShots) {
     const sp = Math.hypot(b.vx, b.vy), dx = b.vx / sp, dy = b.vy / sp;
+    if (b.rpg) {                                                       // RPG 로켓: 뒤로 불꽃
+      const fl = ctx.createLinearGradient(b.x - dx * 60, b.y - dy * 60, b.x, b.y);
+      fl.addColorStop(0, "rgba(255,140,40,0)"); fl.addColorStop(1, "rgba(255,220,120,.95)");
+      ctx.strokeStyle = fl; ctx.lineWidth = 6; ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(b.x - dx * 60, b.y - dy * 60); ctx.lineTo(b.x, b.y); ctx.stroke();
+      ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(Math.atan2(dy, dx)); ctx.fillStyle = "#4c5a34"; ctx.fillRect(-14, -4, 18, 8); ctx.fillStyle = "#3a4428"; ctx.beginPath(); ctx.moveTo(4, -6); ctx.lineTo(14, 0); ctx.lineTo(4, 6); ctx.fill(); ctx.restore();
+      continue;
+    }
     const grad = ctx.createLinearGradient(b.x - dx * 46, b.y - dy * 46, b.x, b.y);
     grad.addColorStop(0, "rgba(140,255,170,0)"); grad.addColorStop(1, "rgba(200,255,210,.95)");
     ctx.strokeStyle = grad; ctx.lineWidth = 3; ctx.lineCap = "round";
@@ -2195,7 +2327,7 @@ function fpMirror() {
   }
   for (const o of obstacles) { const zb = back(o.x + o.w); if (zb < 0) continue; items.push({ z: zb, f: () => { const p = mp(zb, 0); if (!p) return; ctx.globalAlpha = 0.6; ctx.fillStyle = o.k === "drums" ? "#c23b2a" : o.k === "cone" ? "#ff7a1a" : o.k === "fire" ? "#ff5a1f" : "#8a8f99"; ctx.fillRect(p.x - 30 * p.s, p.y - (o.k === "drums" ? 84 : 40) * p.s, 60 * p.s, (o.k === "drums" ? 84 : 40) * p.s); ctx.globalAlpha = 1; } }); }
   for (const b of bullets) { const zb = back(b.x); if (zb < -10) continue; items.push({ z: zb, f: () => fpProjectileBack(b, mp(Math.max(0, zb), GROUND - (b.ty !== undefined ? b.ty : b.y))) }); }
-  for (const s of mateShots) { const zb = back(s.x); if (zb < 0) continue; items.push({ z: zb, f: () => { const p = mp(zb, GROUND - s.y, 40); if (!p) return; ctx.fillStyle = "#fff3a0"; ctx.beginPath(); ctx.arc(p.x, p.y, 3 * p.s + 1.5, 0, 7); ctx.fill(); } }); }
+  for (const s of mateShots) { const zb = back(s.x); if (zb < 0) continue; items.push({ z: zb, f: () => { const p = mp(zb, GROUND - s.y, 40); if (!p) return; if (s.rpg) { const r = 8 * p.s + 4, gg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 2); gg.addColorStop(0, "rgba(255,220,130,1)"); gg.addColorStop(1, "rgba(255,120,40,0)"); ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(p.x, p.y, r * 2, 0, 7); ctx.fill(); return; } ctx.fillStyle = "#fff3a0"; ctx.beginPath(); ctx.arc(p.x, p.y, 3 * p.s + 1.5, 0, 7); ctx.fill(); } }); }
   for (const e of booms) { const zb = back(e.x); if (zb < 0) continue; items.push({ z: zb, f: () => fpBoom(e, zb, (z, h) => mp(z, h)) }); }
   if (atk && atk.shell) { const s = shellPos(atk), zb = back(s.x); if (zb > 0) items.push({ z: zb, f: () => { const p = mp(zb, GROUND - s.y); if (!p) return; const r = 10 * p.s + 4; const gg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 2); gg.addColorStop(0, "rgba(255,240,180,1)"); gg.addColorStop(1, "rgba(255,120,40,0)"); ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(p.x, p.y, r * 2, 0, 7); ctx.fill(); } }); }
   items.sort((a, b) => b.z - a.z);
@@ -2207,11 +2339,11 @@ function fpMirror() {
     ctx.fillStyle = "#d8323f"; ctx.beginPath(); ctx.moveTo(cx - 4, by - 24); ctx.lineTo(cx - 2, by - 56); ctx.lineTo(cx + 3, by - 56); ctx.lineTo(cx + 5, by - 24); ctx.fill();
   } else {
     if (stage === "sea") { ctx.fillStyle = "#f2f3f5"; ctx.fillRect(MX, by - 12, MW, 12); ctx.fillStyle = "#2a2d34"; ctx.fillRect(cx - 8, by - 26, 16, 18); }
-    else { ctx.fillStyle = "#8e1a24"; ctx.fillRect(MX, by - 14, MW, 14); ctx.fillStyle = "#b8232f"; ctx.fillRect(MX, by - 16, MW, 4); }
+    else { const tc = [["#8e1a24", "#b8232f"], ["#1d3f86", "#2f6fd6"], ["#3a4a2c", "#4a5a3a"], ["#2c3624", "#3f4d31"], ["#2c3624", "#ffc23f"]][Math.min(4, lv("car"))]; ctx.fillStyle = tc[0]; ctx.fillRect(MX, by - 14, MW, 14); ctx.fillStyle = tc[1]; ctx.fillRect(MX, by - 16, MW, 4); }
     const px = cx - 54, out = mate.pose > 0 ? 4 : 0;                   // 동료 (등이 보임)
     if (mate.pose > 0 && !P.dead) {
       ctx.strokeStyle = "#3a6ea8"; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(px + 10, by - 22); ctx.lineTo(px + 22, by - 40); ctx.stroke();
-      ctx.fillStyle = "#2a2d34"; ctx.fillRect(px + 18, by - 50, 6, 14);
+      ctx.save(); ctx.translate(px + 21, by - 36); ctx.rotate(-Math.PI / 2); ctx.scale(0.75, 0.75); drawGunShape(); ctx.restore();
       if (mate.flash > 0) { const fg = ctx.createRadialGradient(px + 21, by - 54, 0, px + 21, by - 54, 22); fg.addColorStop(0, "rgba(255,240,180,1)"); fg.addColorStop(1, "rgba(255,140,40,0)"); ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(px + 21, by - 54, 22, 0, 7); ctx.fill(); }
     }
     ctx.fillStyle = "#3a6ea8"; ctx.beginPath(); ctx.ellipse(px, by - 6 + out * 0, 24, 18, 0, Math.PI, 0); ctx.fill();
@@ -2260,20 +2392,29 @@ function fpGauge(x, y, r, v, label) {
   if (label) text(label, x, y + r * 0.6, 11, "#9fd4ff");
 }
 function fpTruckCab() {
-  ctx.fillStyle = "#b8232f";                                           // 빨간 보닛
+  const tier = lv("car");
+  ctx.fillStyle = ["#b8232f", "#2a5fc0", "#4a5a3a", "#3f4d31", "#3f4d31"][Math.min(4, tier)];   // 보닛 (차량 단계마다 다름)
   ctx.beginPath(); ctx.moveTo(150, H + 20); ctx.lineTo(250, 446); ctx.quadraticCurveTo(480, 428, 710, 446); ctx.lineTo(810, H + 20); ctx.fill();
   ctx.fillStyle = "rgba(255,255,255,.12)"; ctx.beginPath(); ctx.moveTo(420, 434); ctx.quadraticCurveTo(480, 431, 540, 434); ctx.lineTo(560, 480); ctx.lineTo(400, 480); ctx.fill();
+  if (tier >= 2) { ctx.fillStyle = "#c9ced8"; for (let i = 0; i < 9; i++) { ctx.beginPath(); ctx.arc(290 + i * 47, 452 - Math.sin(i / 8 * Math.PI) * 10, 2.5, 0, 7); ctx.fill(); } }   // 장갑 리벳
+  if (tier >= 4) { ctx.save(); ctx.beginPath(); ctx.moveTo(250, 446); ctx.quadraticCurveTo(480, 428, 710, 446); ctx.lineTo(716, 456); ctx.quadraticCurveTo(480, 438, 244, 456); ctx.clip(); for (let x = 240; x < 720; x += 24) { ctx.fillStyle = "#ffc23f"; ctx.fillRect(x, 420, 12, 50); } ctx.restore(); }
   ctx.fillStyle = "#0b0c10";                                           // 앞 유리 틀 (지붕 · 양쪽 기둥)
   ctx.fillRect(-120, -120, W + 240, 132);
   ctx.beginPath(); ctx.moveTo(-120, 12); ctx.lineTo(46, 12); ctx.lineTo(-4, 480); ctx.lineTo(-120, 480); ctx.fill();
   ctx.beginPath(); ctx.moveTo(W + 120, 12); ctx.lineTo(W - 46, 12); ctx.lineTo(W + 4, 480); ctx.lineTo(W + 120, 480); ctx.fill();
+  if (tier >= 2) {                                                     // 장갑차: 두꺼운 창틀, 강화부터 앞 유리 보호 창살
+    ctx.fillRect(-120, 12, 110, 470); ctx.fillRect(W + 10, 12, 110, 470); ctx.fillRect(-120, 12, W + 240, 18);
+    if (lv("car") >= 3) { ctx.fillStyle = "rgba(20,22,26,.85)"; for (const x of [250, 710]) ctx.fillRect(x - 4, 30, 8, 420); }
+    ctx.fillStyle = "#0b0c10";
+  }
   ctx.fillStyle = "#15161d";                                           // 계기판
   ctx.beginPath(); ctx.moveTo(-120, 478); ctx.quadraticCurveTo(480, 452, W + 120, 478); ctx.lineTo(W + 120, H + 120); ctx.lineTo(-120, H + 120); ctx.fill();
   ctx.strokeStyle = "rgba(255,255,255,.08)"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-120, 478); ctx.quadraticCurveTo(480, 452, W + 120, 478); ctx.stroke();
   fpGauge(250, 506, 26, Math.abs(vNow) / 1300, vNow < 0 ? "R" : `${Math.round(vNow / 6)}`);
   fpGauge(560, 506, 20, 0.6 + Math.sin(t * 9) * 0.02);
   ctx.fillStyle = "#0d1a24"; rr(610, 488, 120, 40, 6); ctx.fill();    // 가운데 화면: 별 단계
-  text("★".repeat(stage === "road" ? stars : 5), 670, 516, 16, "#ffd23f");
+  text("★".repeat(stage === "road" ? stars : 5), 670, 508, 14, "#ffd23f");
+  text(car().name + (plates ? ` 🛡${plates}` : ""), 670, 524, 11, "#c9ced8");
   fpSteer(270, 640, 150);
   const sw = Math.sin(t * 2.3) * 8;                                    // 룸미러에 매단 방향제
   ctx.strokeStyle = "#ddd"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(MIR.x + 60, MIR.y + MIR.h + 4); ctx.lineTo(MIR.x + 60 + sw, MIR.y + MIR.h + 34); ctx.stroke();
@@ -2421,6 +2562,7 @@ function draw() {
     ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.arc(34, 46, 10, 0, 7); ctx.fill();
     text(`${coins * COIN_VALUE}`, 52, 54, 22, "#fff", "left");
     text(`${Math.floor(dist / 100)} m`, 24, 84, 16, "#e8dcc4", "left");
+    if (stage === "road" && car().plates) text(`🛡 장갑판 ${plates}/${car().plates}`, 24, 176, 15, plates ? "#c9ced8" : "#ff8f6a", "left");
     if (stage !== "road") drawSeaHp(); else drawChaseMeter();
     drawWantedHud();
     // 일시정지 버튼
@@ -2494,24 +2636,23 @@ function drawShop() {
   panel(W / 2 - 350, 30, 700, 480);
   text("🛒 정비소", W / 2, 84, 36, "#ffd23f");
   if (shopMsgT > 0) { ctx.globalAlpha = Math.min(1, shopMsgT * 2); text(shopMsg, W / 2, 114, 19, "#ffd23f"); ctx.globalAlpha = 1; }
-  else text("길에서 주운 동전으로 차를 업그레이드하세요", W / 2, 112, 15, "#e8dcc4");
+  else text("길에서 주운 동전으로 차와 총을 강화하세요 (숫자 1~6 키)", W / 2, 112, 15, "#e8dcc4");
   drawBank(W / 2 + 330, 80);
   UPGRADES.forEach((u, i) => {
     const r = SHOP_ROW(i), b = SHOP_BUY(i), l = lv(u.id), maxed = l >= u.max, c = u.cost(l);
     ctx.fillStyle = "rgba(255,255,255,.06)"; rr(r.x, r.y, r.w, r.h, 12); ctx.fill();
-    text(u.icon, r.x + 34, r.y + 40, 28, "#fff");
-    text(`${i + 1}. ${u.name}`, r.x + 66, r.y + 26, 20, "#fff", "left");
-    text(u.desc, r.x + 66, r.y + 49, 14, "#cfc6b4", "left");
+    text(u.icon, r.x + 34, r.y + 34, 24, "#fff");
+    text(`${i + 1}. ${u.name}`, r.x + 66, r.y + 21, 18, "#fff", "left");
+    text(typeof u.desc === "function" ? u.desc(l) : u.desc, r.x + 66, r.y + 42, 13, "#cfc6b4", "left");
     for (let k = 0; k < u.max; k++) {          // 단계 표시
       ctx.fillStyle = k < l ? "#ffd23f" : "rgba(255,255,255,.15)";
-      rr(r.x + 380 + k * 22, r.y + 22, 16, 16, 4); ctx.fill();
+      rr(r.x + 380 + k * 20, r.y + 9, 14, 14, 4); ctx.fill();
     }
     ctx.globalAlpha = maxed || bank < c ? 0.45 : 1;
     button(b, maxed ? "최대" : `● ${c}`, maxed ? "#555a66" : "#2e9a52");
     ctx.globalAlpha = 1;
   });
   button(SHOP_BACK, "돌아가기 (Esc)", "#e0563f");
-  text("숫자 1~4 키로도 살 수 있어요", W / 2, 494, 13, "#e8dcc4");
 }
 
 // ---------------------------------------------------------------- 루프
