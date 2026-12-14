@@ -334,13 +334,156 @@ function start() {
 const RESTART_LOCK = 1.2;
 const RETRY_BTN = { x: 960 / 2 - 230, y: 344, w: 220, h: 46 };
 const OVER_SHOP_BTN = { x: 960 / 2 + 10, y: 344, w: 220, h: 46 };
-const TITLE_SHOP_BTN = { x: 960 / 2 - 100, y: 424, w: 200, h: 44 };
+const TITLE_SHOP_BTN = { x: 162, y: 424, w: 150, h: 44 };
+const TITLE_RANK_BTN = { x: 324, y: 424, w: 150, h: 44 };
+const TITLE_SAVE_BTN = { x: 486, y: 424, w: 150, h: 44 };
+const TITLE_LOAD_BTN = { x: 648, y: 424, w: 150, h: 44 };
+const OVER_RANK_BTN = { x: 245, y: 398, w: 150, h: 36 };
+const OVER_SAVE_BTN = { x: 405, y: 398, w: 150, h: 36 };
+const OVER_LOAD_BTN = { x: 565, y: 398, w: 150, h: 36 };
 const NITRO_BTN = { x: 960 - 130, y: 440, w: 110, h: 70 };
 const SHOP_ROW = i => ({ x: 960 / 2 - 320, y: 122 + i * 56, w: 640, h: 50 });
 const SHOP_BUY = i => ({ x: 960 / 2 + 170, y: 122 + i * 56 + 6, w: 140, h: 38 });
 const SHOP_BACK = { x: 960 / 2 - 100, y: 462, w: 200, h: 40 };
 const inBtn = (b, x, y) => x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h;
+// ---------------------------------------------------------------- 입력 창 (비밀번호 · 이름). 게임 화면 위에 HTML 창을 띄움
+let modalOpen = false;
+(() => {
+  const st = document.createElement("style");
+  st.textContent = `#modal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);z-index:50;font-family:"Malgun Gothic",system-ui,sans-serif}
+#modal .box{background:rgba(20,22,34,.96);border:3px solid #d9a441;border-radius:18px;padding:22px 26px;min-width:300px;max-width:90vw;text-align:center;color:#f6efe2;box-shadow:0 10px 40px rgba(0,0,0,.6)}
+#modal .t{font-size:24px;font-weight:bold;color:#ffd23f;margin-bottom:8px}
+#modal .s{font-size:15px;color:#e8dcc4;margin-bottom:14px;white-space:pre-line}
+#modal input{font-size:28px;font-weight:bold;width:200px;text-align:center;padding:8px;border-radius:10px;border:2px solid #d9a441;background:#0d0f18;color:#fff;outline:none;letter-spacing:6px}
+#modal .m{min-height:22px;margin-top:8px;font-size:14px;color:#ff8f6a}
+#modal .b{display:flex;gap:10px;justify-content:center;margin-top:8px}
+#modal button{font-size:17px;font-weight:bold;padding:9px 20px;border-radius:12px;border:2px solid #ffd23f;color:#fff;cursor:pointer;font-family:inherit}
+#modal .ok{background:#2e9a52} #modal .no{background:#e0563f}`;
+  document.head.appendChild(st);
+})();
+function closeModal() { const m = document.getElementById("modal"); if (m) m.remove(); modalOpen = false; }
+// input: { max, numeric, ph, value } · onOk(값)이 글자를 돌려주면 그 글자를 빨갛게 보여 주고 창을 닫지 않음
+function modal({ title, sub = "", input = null, okText = "확인", cancelText = "취소", onOk = () => {}, onCancel = () => {} }) {
+  closeModal();
+  modalOpen = true; held.d = held.a = held.f = held.w = held.s = false;
+  const wrap = document.createElement("div"); wrap.id = "modal";
+  wrap.innerHTML = `<div class="box"><div class="t"></div><div class="s"></div>${input ? "<input>" : ""}<div class="m"></div><div class="b"><button class="ok"></button>${cancelText ? '<button class="no"></button>' : ""}</div></div>`;
+  wrap.querySelector(".t").textContent = title;
+  wrap.querySelector(".s").textContent = sub;
+  wrap.querySelector(".ok").textContent = okText;
+  if (cancelText) wrap.querySelector(".no").textContent = cancelText;
+  const inp = wrap.querySelector("input"), msg = wrap.querySelector(".m");
+  if (inp) {
+    inp.maxLength = input.max || 20; inp.placeholder = input.ph || ""; inp.value = input.value || ""; inp.autocomplete = "off";
+    if (input.numeric) { inp.type = "password"; inp.inputMode = "numeric"; inp.addEventListener("input", () => { inp.value = inp.value.replace(/\D/g, "").slice(0, input.max || 4); }); }
+  }
+  const ok = () => { const r = onOk(inp ? inp.value.trim() : ""); if (typeof r === "string") { msg.textContent = r; if (inp) { inp.select(); inp.focus(); } } else if (document.getElementById("modal") === wrap) closeModal(); };
+  const no = () => { closeModal(); onCancel(); };
+  wrap.querySelector(".ok").onclick = ok;
+  if (cancelText) wrap.querySelector(".no").onclick = no;
+  wrap.addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); ok(); } else if (e.key === "Escape") { e.preventDefault(); no(); } });
+  wrap.addEventListener("keyup", e => e.stopPropagation());
+  wrap.addEventListener("pointerdown", e => e.stopPropagation());
+  document.body.appendChild(wrap);
+  setTimeout(() => (inp || wrap.querySelector(".ok")).focus(), 30);
+}
+// 화면 아래쪽에 잠깐 뜨는 알림
+let toastMsg = "", toastUntil = 0;
+function toast(s) { toastMsg = s; toastUntil = performance.now() + 2600; }
+function drawToast() {
+  const left = toastUntil - performance.now(); if (left <= 0 || !toastMsg) return;
+  ctx.globalAlpha = Math.min(1, left / 400);
+  ctx.font = `bold 20px "Malgun Gothic", system-ui, sans-serif`;
+  const w = ctx.measureText(toastMsg).width + 44;
+  ctx.fillStyle = "rgba(20,22,34,.92)"; rr(W / 2 - w / 2, H - 36, w, 32, 10); ctx.fill();        // 버튼을 가리지 않게 맨 아래
+  ctx.strokeStyle = "#7dffa8"; ctx.lineWidth = 2; ctx.stroke();
+  text(toastMsg, W / 2, H - 13, 18, "#7dffa8");
+  ctx.globalAlpha = 1;
+}
+
+// ---------------------------------------------------------------- 저장 · 불러오기 (4자리 비밀번호마다 따로 저장, 이 기기 안에)
+function saveData() { return { v: 1, bank, best, upg: { ...upg }, at: Date.now() }; }
+function applySave(d) {
+  bank = +d.bank || 0; best = +d.best || 0;
+  for (const k in upg) delete upg[k];
+  Object.assign(upg, d.upg || {});
+  store.set("roadBank", bank); store.set("mansionRunBest", best); store.set("roadUpgrades", JSON.stringify(upg));
+  nitroLeft = lv("nitro"); plates = car().plates;
+}
+function saveGame() {
+  modal({
+    title: "💾 저장하기", sub: "4자리 비밀번호를 입력하세요\n(불러올 때 이 비밀번호가 필요해요)", input: { max: 4, numeric: true, ph: "● ● ● ●" }, okText: "저장",
+    onOk: pw => {
+      if (!/^\d{4}$/.test(pw)) return "숫자 4자리를 입력해 주세요";
+      const doSave = () => { store.set("roadSave_" + pw, JSON.stringify(saveData())); toast(`💾 저장 완료! 비밀번호 ${pw} 를 기억하세요`); sfx(660, 0.08, "square", 990); };
+      if (store.get("roadSave_" + pw)) {
+        setTimeout(() => modal({ title: "이미 저장된 기록이 있어요", sub: `비밀번호 ${pw} 로 저장된 기록을\n지금 기록으로 덮어쓸까요?`, okText: "덮어쓰기", onOk: doSave }), 0);
+        return;
+      }
+      doSave();
+    },
+  });
+}
+function loadGame() {
+  modal({
+    title: "📂 불러오기", sub: "비밀번호를 입력하세요", input: { max: 4, numeric: true, ph: "● ● ● ●" }, okText: "불러오기",
+    onOk: pw => {
+      if (!/^\d{4}$/.test(pw)) return "숫자 4자리를 입력해 주세요";
+      let d = null; try { d = JSON.parse(store.get("roadSave_" + pw)); } catch (_) {}
+      if (!d) { sfx(160, 0.12, "square"); return "비밀번호가 틀렸거나 저장된 기록이 없어요"; }
+      applySave(d); toast(`📂 불러오기 완료! 지갑 ${bank}코인`); sfx(660, 0.08, "square", 990);
+    },
+  });
+}
+
+// ---------------------------------------------------------------- 랭킹 TOP 10 (이 기기 안에)
+let ranking = (() => { try { return JSON.parse(store.get("roadRanking")) || []; } catch (_) { return []; } })();
+let rankFrom = "title", lastRank = -1;
+const rankQualifies = s => s > 0 && (ranking.length < 10 || s > ranking[ranking.length - 1].score);
+function addRank(name, s, m, esc) {
+  const e = { name, score: s, m, esc, at: Date.now() };
+  ranking.push(e); ranking.sort((a, b) => b.score - a.score); ranking = ranking.slice(0, 10);
+  lastRank = ranking.indexOf(e);
+  store.set("roadRanking", JSON.stringify(ranking));
+}
+// 판이 끝나고 TOP 10에 들면 이름을 물어봄
+function queueRank() {
+  const s = score(), m = Math.floor(dist / 100), esc = endReason === "escape";
+  if (!rankQualifies(s)) return;
+  setTimeout(() => {
+    if (state !== "over" || modalOpen) return;
+    modal({
+      title: "🏆 랭킹 등록!", sub: `점수 ${s}점 · TOP 10에 들었어요!\n이름을 입력하세요 (8글자까지)`, input: { max: 8, value: store.get("roadName") || "", ph: "이름" },
+      okText: "등록", cancelText: "건너뛰기",
+      onOk: v => { const name = v.slice(0, 8) || "익명"; store.set("roadName", name); addRank(name, s, m, esc); toast(`🏆 ${lastRank + 1}등으로 등록됐어요!`); },
+    });
+  }, 900);
+}
+function openRank() { if (state === "play" || modalOpen) return; rankFrom = state; state = "rank"; }
+function closeRank() { state = rankFrom; t = Math.max(t, RESTART_LOCK); }
+const RANK_BACK = { x: 960 / 2 - 100, y: 462, w: 200, h: 40 };
+function drawRank() {
+  ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.fillRect(0, 0, W, H);
+  panel(W / 2 - 330, 30, 660, 480);
+  text("🏆 랭킹 TOP 10", W / 2, 80, 34, "#ffd23f");
+  text("이 기기에서 세운 기록이에요", W / 2, 106, 14, "#e8dcc4");
+  text("순위", W / 2 - 270, 132, 13, "#9fa6b8"); text("이름", W / 2 - 200, 132, 13, "#9fa6b8", "left");
+  text("점수", W / 2 + 140, 132, 13, "#9fa6b8", "right"); text("거리", W / 2 + 240, 132, 13, "#9fa6b8", "right");
+  if (!ranking.length) text("아직 기록이 없어요. 달려서 첫 기록을 남겨 보세요!", W / 2, 270, 18, "#e8dcc4");
+  ranking.forEach((r, i) => {
+    const y = 160 + i * 29;
+    if (i === lastRank) { ctx.fillStyle = "rgba(255,210,63,.16)"; rr(W / 2 - 310, y - 21, 620, 28, 8); ctx.fill(); }
+    text(["🥇", "🥈", "🥉"][i] || `${i + 1}`, W / 2 - 270, y, 18, "#fff");
+    text(r.name, W / 2 - 200, y, 18, i === lastRank ? "#ffd23f" : "#fff", "left");
+    text(`${r.score}`, W / 2 + 140, y, 18, "#ffd23f", "right");
+    text(`${r.m} m`, W / 2 + 240, y, 16, "#e8dcc4", "right");
+    if (r.esc) text("✈", W / 2 + 280, y, 16, "#7dffa8");
+  });
+  button(RANK_BACK, "돌아가기 (Esc)", "#e0563f");
+}
 addEventListener("keydown", e => {
+  if (modalOpen) return;                    // 입력 창이 떠 있으면 게임 조작 막음
+  if (state === "rank") { if (!e.repeat && ["Escape", "KeyK", "Enter", "Backspace"].includes(e.code)) { e.preventDefault(); closeRank(); } return; }
   if (state === "shop") {
     if (e.repeat) return;
     if (/^Digit[1-6]$/.test(e.code)) buy(+e.code.slice(5) - 1);
@@ -359,6 +502,7 @@ addEventListener("keydown", e => {
   else if (e.code === "KeyX") { e.preventDefault(); if (!e.repeat) nitro(); }
   else if (e.code === "KeyF") { e.preventDefault(); held.f = true; if (!e.repeat) mateFire(); }
   else if (e.code === "KeyB" && !e.repeat) openShop();
+  else if (e.code === "KeyK" && !e.repeat) openRank();
   else if ((e.code === "Enter" || e.code === "KeyR") && state !== "play" && !e.repeat) start();
 });
 addEventListener("keyup", e => {
@@ -376,6 +520,8 @@ cv.addEventListener("pointerdown", e => {
   const r = cv.getBoundingClientRect();
   const x = (e.clientX - r.left) / r.width * W;
   const y = (e.clientY - r.top) / r.height * H;
+  if (modalOpen) return;
+  if (state === "rank") { if (inBtn(RANK_BACK, x, y)) closeRank(); return; }
   if (state === "shop") {
     for (let i = 0; i < UPGRADES.length; i++) if (inBtn(SHOP_BUY(i), x, y)) return buy(i);
     if (inBtn(SHOP_BACK, x, y)) closeShop();
@@ -384,10 +530,16 @@ cv.addEventListener("pointerdown", e => {
   if (state === "over") {                   // 게임 오버: '다시 하기' 버튼을 눌러야만 재시작
     if (inBtn(RETRY_BTN, x, y)) start();
     else if (inBtn(OVER_SHOP_BTN, x, y) && t > RESTART_LOCK) openShop();
+    else if (inBtn(OVER_RANK_BTN, x, y)) openRank();
+    else if (inBtn(OVER_SAVE_BTN, x, y)) saveGame();
+    else if (inBtn(OVER_LOAD_BTN, x, y)) loadGame();
     return;
   }
   if (state === "play" && (paused || inBtn(PAUSE_BTN, x, y))) return togglePause();   // 일시정지 중엔 아무 데나 눌러 계속
   if (state === "title" && inBtn(TITLE_SHOP_BTN, x, y)) return openShop();
+  if (state === "title" && inBtn(TITLE_RANK_BTN, x, y)) return openRank();
+  if (state === "title" && inBtn(TITLE_SAVE_BTN, x, y)) return saveGame();
+  if (state === "title" && inBtn(TITLE_LOAD_BTN, x, y)) return loadGame();
   if (state === "play" && nitroLeft > 0 && inBtn(NITRO_BTN, x, y)) return nitro();
   if (state === "play" && inBtn(MATE_BTN, x, y)) { held.f = true; return mateFire(); }   // 누르고 있으면 연발
   jump();                                    // 화면을 누르면 점프 (구르기는 없앰)
@@ -693,6 +845,7 @@ function gameOver(reason = "caught") {
   const s = score();
   if (s > best) { best = s; store.set("mansionRunBest", best); }
   bank += coins * COIN_VALUE; store.set("roadBank", bank);       // 이번 판에 주운 동전(개당 25코인)을 지갑에 저장
+  queueRank();
 }
 
 // ================================================================ 수배 등급(별) · 추가 추격자 · 항구 · 바다
@@ -940,6 +1093,7 @@ function winGame() {
   if (s > best) { best = s; store.set("mansionRunBest", best); }
   bank += coins * COIN_VALUE; store.set("roadBank", bank);
   [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => sfx(f, 0.25, "square", f * 1.01), i * 140));
+  queueRank();
 }
 
 function updateAttack(dt) {
@@ -2605,7 +2759,10 @@ function draw() {
     text("터치: 화면을 누르면 점프   🪞 룸미러로 뒤를 보세요", W / 2, 322, 16, "#e8dcc4");
     text("★ 별이 오를수록 헬기·장갑차·군대가 쫓아와요 → 보트 → 비행기 → 전투기 피해 탈출!", W / 2, 348, 16, "#8fb4ff");
     if (Math.floor(t * 2) % 2 === 0) text("눌러서 시작", W / 2, 390, 26, "#ff8f6a");
-    button(TITLE_SHOP_BTN, "🛒 상점 (B)", "#2f6fd6");
+    button(TITLE_SHOP_BTN, "🛒 상점 B", "#2f6fd6");
+    button(TITLE_RANK_BTN, "🏆 랭킹 K", "#b8862f");
+    button(TITLE_SAVE_BTN, "💾 저장", "#2e9a52");
+    button(TITLE_LOAD_BTN, "📂 불러오기", "#6a4fc0");
     drawBank(W - 24, 40);
   } else if (state === "over") {
     panel(W / 2 - 260, 120, 520, 330);
@@ -2617,8 +2774,13 @@ function draw() {
     button(RETRY_BTN, "다시 하기", "#e0563f");
     button(OVER_SHOP_BTN, "🛒 상점 (B)", "#2f6fd6");
     ctx.globalAlpha = 1;
-    text("Enter · R = 다시 하기   B = 상점", W / 2, 420, 14, "#e8dcc4");
+    button(OVER_RANK_BTN, "🏆 랭킹", "#b8862f");
+    button(OVER_SAVE_BTN, "💾 저장", "#2e9a52");
+    button(OVER_LOAD_BTN, "📂 불러오기", "#6a4fc0");
+    text("Enter · R = 다시 하기   B = 상점   K = 랭킹", W / 2, 446, 13, "#e8dcc4");
   } else if (state === "shop") drawShop();
+  else if (state === "rank") drawRank();
+  drawToast();
 }
 function button(b, label, col) {
   ctx.fillStyle = col; rr(b.x, b.y, b.w, b.h, 12); ctx.fill();
