@@ -1273,33 +1273,68 @@ function drawAirLights() {
   }
 }
 // ================================================================ 우주: 전투기를 따돌리면 우주 정거장에서 우주선으로 갈아타고 우주로!
-// 규칙은 하늘과 같음(위·아래 미사일 피하기, 생명 무한). 외계 순찰선(UFO) 두 대가 쫓아오고 SPACE_END_M에 닿으면 탈출 성공
+// 규칙은 하늘과 같음(위·아래 미사일 피하기, 생명 무한). 우주 경찰 순찰선(UFO) 두 대가 쫓아오고 SPACE_END_M에 닿으면 탈출 성공
 const SPACE_END_M = AIR_END_M + 500;
 function enterSpace() {
   inSpace = true;
   bullets = []; mateShots = []; booms = []; atk = null; atkIn = 2.5;
   foes.jet1.e = foes.jet2.e = 0;                                      // 새 추격자가 천천히 나타남
   Object.assign(P, { y: GROUND, vy: 0, onGround: true, jumps: 0, hurt: 0 });
-  showBanner("🚀 미국 우주 탐사선에 올라탔어요! 외계 순찰선이 쫓아와요", 3.2);
+  showBanner("🚀 미국 우주 탐사선에 올라탔어요! 우주 경찰 순찰선이 쫓아와요", 3.2);
   sfx(140, 0.8, "sawtooth", 900);
 }
-// 외계 순찰선 (옆모습): 납작한 원반 + 유리 돔 + 돌아가는 불빛
+// 우주 경찰 순찰선 (옆모습): 남색·흰색 날렵한 몸통, 지붕 경광등, 조종석에 헬멧 쓴 경찰, 뒤 엔진 불꽃
 function drawUfo(p) {
   ctx.save(); ctx.translate(p.x, p.y + Math.sin(t * 2 + p.x) * 4);
-  const g = ctx.createRadialGradient(0, 10, 0, 0, 10, 70);
-  g.addColorStop(0, "rgba(120,255,160,.25)"); g.addColorStop(1, "rgba(120,255,160,0)");
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 10, 70, 0, 7); ctx.fill();
-  ctx.fillStyle = "rgba(150,255,200,.6)"; ctx.beginPath(); ctx.ellipse(0, -10, 22, 18, 0, Math.PI, 0); ctx.fill();
-  ctx.fillStyle = "#7dffa8"; ctx.beginPath(); ctx.arc(0, -16, 5, 0, 7); ctx.fill();             // 외계인
-  ctx.fillStyle = "#1a1d26"; ctx.beginPath(); ctx.arc(-2, -17, 1.4, 0, 7); ctx.arc(2, -17, 1.4, 0, 7); ctx.fill();
-  ctx.fillStyle = "#9aa3b2"; ctx.beginPath(); ctx.ellipse(0, -6, 60, 12, 0, 0, 7); ctx.fill();
-  ctx.fillStyle = "#5a6070"; ctx.beginPath(); ctx.ellipse(0, 0, 40, 7, 0, 0, Math.PI); ctx.fill();
-  for (let i = 0; i < 7; i++) {
-    const a = t * 3 + i / 7 * Math.PI * 2, lx = Math.cos(a) * 50;
-    if (Math.sin(a) < 0) continue;
-    ctx.fillStyle = i % 2 ? "#ffd23f" : "#ff3b4e"; ctx.beginPath(); ctx.arc(lx, -5, 3, 0, 7); ctx.fill();
-  }
+  const red = Math.floor(t * 6 + p.x) % 2 === 0;
+  const fl = 22 + Math.random() * 12;                                  // 엔진 불꽃
+  const g = ctx.createLinearGradient(-62 - fl, 0, -54, 0);
+  g.addColorStop(0, "rgba(90,150,255,0)"); g.addColorStop(1, "rgba(200,230,255,.95)");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(-54, -7); ctx.lineTo(-62 - fl, 0); ctx.lineTo(-54, 7); ctx.fill();
+  ctx.fillStyle = "#3a3d46"; ctx.fillRect(-60, -8, 8, 16);
+  ctx.fillStyle = "#1c2b52";                                           // 날개
+  ctx.beginPath(); ctx.moveTo(-40, 4); ctx.lineTo(14, 4); ctx.lineTo(-30, 22); ctx.lineTo(-50, 22); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-46, -8); ctx.lineTo(-58, -26); ctx.lineTo(-46, -26); ctx.lineTo(-28, -8); ctx.fill();
+  ctx.fillStyle = "#f2f3f5";                                           // 몸통 (위 흰색 · 아래 남색)
+  ctx.beginPath(); ctx.moveTo(-54, -10); ctx.lineTo(30, -12); ctx.quadraticCurveTo(64, -8, 72, 0); ctx.lineTo(-54, 0); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#1c2b52";
+  ctx.beginPath(); ctx.moveTo(-54, 0); ctx.lineTo(72, 0); ctx.quadraticCurveTo(64, 8, 30, 10); ctx.lineTo(-54, 10); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#8fd0ff"; ctx.fillRect(-54, -1, 118, 2);
+  ctx.fillStyle = "rgba(140,200,255,.8)"; ctx.beginPath(); ctx.moveTo(18, -12); ctx.quadraticCurveTo(44, -22, 56, -6); ctx.lineTo(22, -6); ctx.fill();   // 조종석
+  ctx.fillStyle = "#e9ecf2"; ctx.beginPath(); ctx.arc(34, -11, 5, 0, 7); ctx.fill();          // 경찰 헬멧
+  ctx.fillStyle = "#1a2550"; ctx.fillRect(34, -13, 6, 3);
+  ctx.fillStyle = "#24356b"; ctx.font = "bold 9px 'Malgun Gothic', sans-serif"; ctx.textAlign = "center"; ctx.fillText("우주 경찰", -14, -2);
+  ctx.fillStyle = "#1a1d26"; ctx.fillRect(-14, -18, 26, 5);            // 경광등
+  ctx.fillStyle = red ? "#ff3b4e" : "#5a1a22"; rr(-14, -23, 12, 6, 2); ctx.fill();
+  ctx.fillStyle = red ? "#1a2a5a" : "#3b7bff"; rr(0, -23, 12, 6, 2); ctx.fill();
+  const lg = ctx.createRadialGradient(-1, -20, 0, -1, -20, 40);        // 경광등 빛 번짐
+  lg.addColorStop(0, red ? "rgba(255,60,80,.35)" : "rgba(60,120,255,.35)"); lg.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(-1, -20, 40, 0, 7); ctx.fill();
+  ctx.fillStyle = "#c9ced8"; ctx.fillRect(-20, 12, 22, 4);             // 날개 아래 미사일
+  ctx.fillStyle = "#fff6cc"; ctx.beginPath(); ctx.arc(68, 2, 3, 0, 7); ctx.fill();
   ctx.restore();
+}
+// 1인칭 우주 경찰 순찰선 앞모습 (앞쪽과 룸미러)
+function fpUfo(x, y, s) {
+  const red = Math.floor(t * 6) % 2 === 0;
+  ctx.fillStyle = "#1c2b52";                                           // 날개
+  ctx.beginPath(); ctx.moveTo(x - 96 * s, y + 10 * s); ctx.lineTo(x - 20 * s, y - 4 * s); ctx.lineTo(x + 20 * s, y - 4 * s); ctx.lineTo(x + 96 * s, y + 10 * s); ctx.lineTo(x + 96 * s, y + 16 * s); ctx.lineTo(x - 96 * s, y + 16 * s); ctx.fill();
+  ctx.fillStyle = "#f2f3f5"; rr(x - 34 * s, y - 22 * s, 68 * s, 30 * s, 10 * s); ctx.fill();
+  ctx.fillStyle = "#1c2b52"; rr(x - 34 * s, y - 2 * s, 68 * s, 12 * s, 5 * s); ctx.fill();
+  ctx.fillStyle = "#16233a"; rr(x - 22 * s, y - 18 * s, 44 * s, 13 * s, 4 * s); ctx.fill();   // 조종석 유리
+  ctx.fillStyle = "#e9ecf2"; ctx.beginPath(); ctx.arc(x, y - 11 * s, 5 * s, 0, 7); ctx.fill();
+  for (const dx of [-24, 24]) {                                        // 전조등 눈부심
+    const gg = ctx.createRadialGradient(x + dx * s, y + 4 * s, 0, x + dx * s, y + 4 * s, 30 * s + 6);
+    gg.addColorStop(0, "rgba(255,250,230,.95)"); gg.addColorStop(1, "rgba(255,250,230,0)");
+    ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(x + dx * s, y + 4 * s, 30 * s + 6, 0, 7); ctx.fill();
+  }
+  ctx.fillStyle = red ? "#ff3b4e" : "#4a1018"; ctx.fillRect(x - 20 * s, y - 30 * s, 18 * s, 7 * s);   // 경광등
+  ctx.fillStyle = red ? "#10204a" : "#3b7bff"; ctx.fillRect(x + 2 * s, y - 30 * s, 18 * s, 7 * s);
+  const lg = ctx.createRadialGradient(x, y - 26 * s, 0, x, y - 26 * s, 60 * s + 10);
+  lg.addColorStop(0, red ? "rgba(255,60,80,.35)" : "rgba(60,120,255,.35)"); lg.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(x, y - 26 * s, 60 * s + 10, 0, 7); ctx.fill();
+  ctx.fillStyle = "#c9ced8"; for (const dx of [-60, 60]) ctx.fillRect(x + dx * s - 3 * s, y + 16 * s, 6 * s, 10 * s);   // 미사일
+  ctx.fillStyle = Math.floor(t * 4) % 2 ? "#ff3b4e" : "#40ff70"; ctx.beginPath(); ctx.arc(x - 96 * s, y + 12 * s, 2.5 * s + 1, 0, 7); ctx.fill();
 }
 // 우주 배경: 별 3겹이 흘러가고, 아래에 파란 지구, 멀리 고리 행성
 function drawSpace() {
@@ -1339,19 +1374,6 @@ function fpSpaceScene() {
     const x = W / 2 + Math.cos(a) * r0, y = hz - 70 + Math.sin(a) * r0 * 0.62, len = 3 + k * k * 46;
     ctx.strokeStyle = `rgba(220,230,255,${0.15 + k * 0.75})`; ctx.lineWidth = 1 + k * 1.6;
     ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len * 0.62); ctx.stroke();
-  }
-}
-// 1인칭 외계 순찰선 앞모습
-function fpUfo(x, y, s) {
-  const g = ctx.createRadialGradient(x, y, 0, x, y, 110 * s + 10);
-  g.addColorStop(0, "rgba(120,255,160,.3)"); g.addColorStop(1, "rgba(120,255,160,0)");
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, 110 * s + 10, 0, 7); ctx.fill();
-  ctx.fillStyle = "rgba(150,255,200,.6)"; ctx.beginPath(); ctx.ellipse(x, y - 8 * s, 26 * s, 22 * s, 0, Math.PI, 0); ctx.fill();
-  ctx.fillStyle = "#7dffa8"; ctx.beginPath(); ctx.arc(x, y - 16 * s, 7 * s, 0, 7); ctx.fill();
-  ctx.fillStyle = "#9aa3b2"; ctx.beginPath(); ctx.ellipse(x, y, 90 * s, 14 * s, 0, 0, 7); ctx.fill();
-  for (let i = 0; i < 9; i++) {
-    const a = t * 3 + i / 9 * Math.PI * 2; if (Math.sin(a) < 0) continue;
-    ctx.fillStyle = i % 2 ? "#ffd23f" : "#ff3b4e"; ctx.beginPath(); ctx.arc(x + Math.cos(a) * 76 * s, y + 2 * s, 3.5 * s + 1, 0, 7); ctx.fill();
   }
 }
 // 작은 미국 국기 (빨강·하양 줄무늬 + 파란 칸 + 흰 별)
@@ -3112,7 +3134,7 @@ function draw() {
     drawBank(W - 24, 40);
   } else if (state === "over") {
     panel(W / 2 - 260, 120, 520, 330);
-    text(endReason === "escape" ? (inSpace ? "🚀 외계 순찰선을 따돌리고 우주 탈출 성공!" : "✈ 전투기를 따돌리고 탈출 성공!") : endReason === "caught" ? (stage === "sea" ? "🚨 해경에게 잡혔어요!" : `🚨 ${COP_NAMES[copModel()]}에 잡혔어요!`) : endReason === "downed" ? "💥 비행기가 격추됐어요!" : endReason === "sunk" ? "🌊 보트가 부서졌어요!" : "앗, 부딪혔어요!", W / 2, 186, 36, endReason === "escape" ? "#7dffa8" : "#ff8f6a");
+    text(endReason === "escape" ? (inSpace ? "🚀 우주 경찰 순찰선을 따돌리고 우주 탈출 성공!" : "✈ 전투기를 따돌리고 탈출 성공!") : endReason === "caught" ? (stage === "sea" ? "🚨 해경에게 잡혔어요!" : `🚨 ${COP_NAMES[copModel()]}에 잡혔어요!`) : endReason === "downed" ? "💥 비행기가 격추됐어요!" : endReason === "sunk" ? "🌊 보트가 부서졌어요!" : "앗, 부딪혔어요!", W / 2, 186, 36, endReason === "escape" ? "#7dffa8" : "#ff8f6a");
     text(`점수 ${score()}`, W / 2, 238, 30, "#fff");
     text(`${Math.floor(dist / 100)} m · +${coins * COIN_VALUE}코인 (지갑 ${bank}코인)`, W / 2, 272, 18, "#e8dcc4");
     text(score() >= best && best > 0 ? "★ 새 최고 기록! ★" : `최고 기록 ${best}`, W / 2, 306, 20, "#ffd23f");
